@@ -238,6 +238,7 @@ button.bdg.g.on{background:var(--navy);color:#fff;}
       <button data-a="kategori" onclick="admTab('kategori')">Kategori</button>
       <button data-a="pesanan" onclick="admTab('pesanan')">Pesanan</button>
       <button data-a="laporan" onclick="admTab('laporan')">Laporan</button>
+      <button data-a="kolam" onclick="admTab('kolam')">Kolam</button>
       <button data-a="atur" onclick="admTab('atur')">Atur</button>
     </div>
     <div id="adm"></div>
@@ -943,7 +944,7 @@ const LBL_JUAL = { 1: ['Kunci jaminan', 'r'], 3: ['Kirim barang', 'b'], 4: ['Dal
 function kartuOrderToko(o) {
   const l = LBL_JUAL[o.status] || ['Status ' + o.status, 'g'];
   let ket = '';
-  if (o.status === 1) ket = '<div class="t" style="color:var(--red);font-weight:700;margin-top:8px">Kunci jaminan sebelum waktu habis. Sisa <span class="cdw" data-dl="' + (o.createdAt + _payWin) + '">' + hitungMundur(o.createdAt + _payWin) + '</span></div>';
+  if (o.status === 1) ket = (o.buyerStake.eq(o.buyerFee) ? '<div class="note" style="margin-top:6px"><b>Diajukan tanpa jaminan.</b> Terima atau tolak.</div>' : '') + '<div class="t" style="color:var(--red);font-weight:700;margin-top:8px">Kunci jaminan sebelum waktu habis. Sisa <span class="cdw" data-dl="' + (o.createdAt + _payWin) + '">' + hitungMundur(o.createdAt + _payWin) + '</span></div>';
   else if (o.status === 3) ket = '<div class="note" style="margin-top:6px">Pembeli sudah bayar. Kirim barang dan isi nomor resi.</div>';
   return '<div class="card" style="cursor:pointer;' + (o.status === 1 ? 'border-color:#f3b4b4' : o.status === 3 ? 'border-color:#bfdbfe' : '') + '" onclick="openOrder(' + o.id + ')"><div class="row"><span>Pesanan #' + o.id + '</span><span class="bdg ' + l[1] + '">' + l[0] + '</span></div>' +
     '<div class="t"><b>' + esc(namaProduk(o)) + '</b> × ' + o.qty + '</div><div class="note">Total ' + rp(o.baseIDR) + ' (barang + ongkir)</div>' + ket + '</div>';
@@ -982,6 +983,7 @@ function attur(b) {
     '<div class="row"><span style="flex:1">Ambil di toko<br><span style="font-size:10px">' + (_opsi && _opsi.ambil ? 'Aktif · ' + esc(_opsi.alamatAmbil) : 'Tidak aktif') + '</span></span><span class="bdg ' + (_opsi && _opsi.ambil ? '' : 'g') + '">' + (_opsi && _opsi.ambil ? 'Aktif' : 'Mati') + '</span></div>' +
     '<div class="row"><span style="flex:1">Antar sendiri oleh toko<br><span style="font-size:10px">' + (_opsi && _opsi.antar ? 'Biaya ' + rp(_opsi.biayaAntar) + (_opsi.jangkauan ? ' · ' + esc(_opsi.jangkauan) : '') : 'Tidak aktif') + '</span></span><span class="bdg ' + (_opsi && _opsi.antar ? '' : 'g') + '">' + (_opsi && _opsi.antar ? 'Aktif' : 'Mati') + '</span></div>' +
     '<button class="btn2" onclick="opsiPop()">Atur cara pengiriman</button></div>' +
+    '<div class="card"><div class="h">Jenis pesanan yang diterima</div><div id="opsiCh"><div class="note">Memuat…</div></div></div>' +
     '<div class="card"><div class="h">Tampilan toko</div><div class="note" style="margin-top:0">Foto tampilan, sapaan, dan galeri disimpan terpisah dari profil di blockchain, jadi aman diubah kapan saja.</div>' +
     (_tam && _tam.sapaan ? '<div class="t">Sapaan: ' + esc(_tam.sapaan) + '</div>' : '') +
     '<div class="gal">' + ((_tam && _tam.fotoTampil) ? '<img alt="Foto tampilan" src="' + esc(fotoUrl(_tam.fotoTampil)) + '">' : '') + ((_tam && _tam.galeri) || []).map(g => '<img alt="Galeri" src="' + esc(fotoUrl(g)) + '">').join('') + '</div>' +
@@ -989,6 +991,35 @@ function attur(b) {
     '<div class="card"><div class="h">Rekening</div>' +
     (pend ? '<div class="t">Perubahan rekening menunggu. Bisa diterapkan mulai <b>' + tgl(_me.bankChangeAt) + '</b>.</div><div class="two"><button class="btn" ' + (siap ? '' : 'disabled') + ' onclick="aksiBank(\'apply\')">Terapkan</button><button class="btn2" style="margin-top:12px" onclick="aksiBank(\'cancel\')">Batalkan</button></div>'
       : '<div class="t">Rekening aktif tersimpan terenkripsi.</div><button class="btn2" onclick="formBank()">Ganti rekening</button><div class="note">Butuh jeda 24 jam dan tidak boleh ada pesanan berjalan.</div>') + '</div>';
+  muatOpsiCh();
+}
+async function bacaOpsiCh(a) {
+  const E = esc_(), [off, on, mn, mx, fl, cp] = await Promise.all([E.jaminanOff(a), E.tjOn(a), E.tjMin(a), E.tjMax(a), E.tjFloorIDR(), E.tjCapIDR()]);
+  return (_opsiCh = { jaminan: !off, tanpa: on, min: num(mn), max: num(mx), floor: num(fl), cap: num(cp) });
+}
+let _opsiCh = null;
+async function muatOpsiCh() {
+  const el = $('opsiCh'); if (!el) return;
+  try {
+    const o = await bacaOpsiCh(_wallet);
+    el.innerHTML = '<div class="row"><span style="flex:1">Pesanan dengan jaminan</span><span class="bdg ' + (o.jaminan ? '' : 'g') + '">' + (o.jaminan ? 'Terima' : 'Mati') + '</span></div>' +
+      '<div class="row"><span style="flex:1">Pesanan tanpa jaminan<br><span style="font-size:10px">' + (o.tanpa ? 'Rentang pilihanmu ' + rp(o.min) + ' sampai ' + rp(o.max) : 'Tidak aktif') + '</span></span><span class="bdg ' + (o.tanpa ? '' : 'g') + '">' + (o.tanpa ? 'Aktif' : 'Mati') + '</span></div>' +
+      '<div class="note">Pembeli bisa mengajukan tanpa jaminan di rentang ' + rp(o.floor) + ' sampai ' + rp(o.cap) + ' (diatur Dev). Kamu selalu bisa menolak. Fee platform tetap dikunci.</div><button class="btn2" onclick="opsiChPop()">Atur jenis pesanan</button>';
+  } catch (e) { el.innerHTML = '<div class="note">Belum terbaca. Pastikan alamat escrow v4 benar.</div>'; }
+}
+async function opsiChPop() {
+  const o = _opsiCh || await bacaOpsiCh(_wallet).catch(() => ({ jaminan: true, tanpa: false, min: 0, max: 0 }));
+  pop({ title: 'Jenis pesanan', html:
+    '<label class="chk"><input type="checkbox" id="ocJ"' + (o.jaminan ? ' checked' : '') + '><span>Terima pesanan dengan jaminan</span></label>' +
+    '<label class="chk" style="margin-top:12px"><input type="checkbox" id="ocT"' + (o.tanpa ? ' checked' : '') + '><span>Terima pesanan tanpa jaminan</span></label>' +
+    '<label class="l" for="ocMn">Minimum nilai pesanan (Rp)</label><input class="inp" id="ocMn" inputmode="numeric" maxlength="9" value="' + (o.min || '') + '">' +
+    '<label class="l" for="ocMx">Maksimum nilai pesanan (Rp)</label><input class="inp" id="ocMx" inputmode="numeric" maxlength="9" value="' + (o.max || '') + '">' +
+    '<div class="note">Rentang tanpa jaminan hanya acuanmu. Pembeli bisa mengajukan di luar rentang, dan kamu yang memutuskan terima atau tolak. Pesanan tanpa jaminan hanya mengunci fee.</div>', ok: 'Simpan di blockchain', onOk: async () => {
+    const mn = parseInt($('ocMn').value.replace(/\D/g, '') || '0', 10), mx = parseInt($('ocMx').value.replace(/\D/g, '') || '0', 10), j = $('ocJ').checked, t = $('ocT').checked;
+    if (!j && !t) { toast('Aktifkan minimal satu jenis pesanan'); return false; }
+    if (t && mx < mn) { toast('Maksimum harus lebih besar dari minimum'); return false; }
+    closePop(); if (await tx('Simpan jenis pesanan', () => wesc().aturOpsi(j, t, mn, mx))) muatOpsiCh();
+  } });
 }
 function opsiPop() {
   const o = _opsi || {};
@@ -1208,7 +1239,7 @@ function admTab(t) {
   window._admT = t;
   document.querySelectorAll('#admTabs button').forEach(b => b.classList.toggle('on', b.dataset.a === t));
   if (!_isDev) { $('adm').innerHTML = '<div class="card bad"><div class="t">Hanya wallet Dev.</div></div>'; return; }
-  ({ penjual: admPenjual, kategori: admKategori, pesanan: admPesanan, laporan: admLaporan, atur: admAtur })[t]();
+  ({ penjual: admPenjual, kategori: admKategori, pesanan: admPesanan, laporan: admLaporan, kolam: admKolam, atur: admAtur })[t]();
 }
 let _lrp = null, _lchunk = 3000;
 const RPCS_LOG = ['https://bsc-rpc.publicnode.com', 'https://bsc.drpc.org', 'https://1rpc.io/bnb', 'https://bsc-dataseed.binance.org/', 'https://bsc-dataseed1.binance.org/', 'https://bsc-dataseed2.binance.org/', 'https://bsc-dataseed3.binance.org/', 'https://rpc.ankr.com/bsc', 'https://binance.llamarpc.com', 'https://bsc.publicnode.com'];
@@ -1433,6 +1464,59 @@ function admSet(k) {
 }
 
 
+/* ----- Admin: Kolam Bazaar, Dana Dukungan, aturan tanpa jaminan ----- */
+const u18 = v => ethers.utils.parseUnits(String(v).replace(',', '.').trim(), 18);
+const bpsIn = v => Math.round(parseFloat(String(v).replace(',', '.')) * 100);
+function kolForm(judul, fields, tombol, fn, merah) {
+  pop({ title: judul, html: fields.map((f, i) => '<label class="l" for="kf' + i + '">' + f[0] + '</label><input class="inp" id="kf' + i + '" inputmode="' + (f[2] || 'decimal') + '" value="' + esc(f[1] || '') + '">').join(''), ok: tombol, red: !!merah, onOk: async () => {
+    const v = fields.map((f, i) => $('kf' + i).value.trim());
+    if (v.some(x => !x)) { toast('Isi semua kolom'); return false; }
+    let call; try { call = fn(v); } catch (e) { toast('Isian tidak valid'); return false; }
+    closePop(); if (await tx(judul, call)) admKolam();
+  } });
+}
+async function admKolam() {
+  $('adm').innerHTML = '<div class="note">Memuat Kolam…</div>';
+  try {
+    const K = kol(), E = esc_();
+    const [kp, dk, mn, mx, bb, bn, sl, tu, ti, td, sj, fl, cp, kad] = await Promise.all([K.kompartemen(), K.dukungan(), K.minUsdt(), K.batasPerEksekusi(), K.buybackBps(), K.burnBps(), K.selipBps(), K.totalUsdtDiproses(), K.totalIndcDibeli(), K.totalIndcDibakar(), K.siapJalan(), E.tjFloorIDR(), E.tjCapIDR(), E.kolam()]);
+    const row = (a, b) => '<div class="row"><span>' + a + '</span><b>' + b + '</b></div>', indc = x => Number(ethers.utils.formatUnits(x, 18)).toLocaleString('id-ID', { maximumFractionDigits: 2 }) + ' INDC';
+    $('adm').innerHTML =
+      '<div class="card"><div class="h">Kolam Bazaar</div><div class="mono" style="word-break:break-all">' + KOLAM + '</div>' +
+      row('USDT menunggu diproses', usdt(kp[0])) + row('USDT jatah perusahaan (30%)', usdt(kp[1])) + row('INDC cadangan', indc(kp[2])) +
+      row('Sudah diproses total', usdt(tu)) + row('INDC dibeli total', indc(ti)) + row('INDC dibakar total', indc(td)) + row('Siap dijalankan', sj ? 'Ya' : 'Belum') +
+      '<button class="btn" ' + (sj ? '' : 'disabled') + ' onclick="kolJalan()">Jalankan beli dan bakar</button>' +
+      '<div class="two"><button class="btn2" onclick="kolTarik(\'usdt\')">Tarik USDT</button><button class="btn2" onclick="kolTarik(\'indc\')">Tarik INDC</button></div>' +
+      '<div class="note">Penarikan selalu ke wallet Dev. Jaminan pesanan tidak ada di Kolam dan tidak bisa ditarik.</div></div>' +
+      '<div class="card"><div class="h">Parameter</div>' + row('Minimum eksekusi', usdt(mn)) + row('Maks per eksekusi', usdt(mx)) + row('Beli INDC', pct(bb)) + row('Dibakar', pct(bn)) + row('Toleransi selip', pct(sl)) +
+      '<button class="btn2" onclick="kolAtur(\'batas\')">Atur batas</button><button class="btn2" onclick="kolAtur(\'bagi\')">Atur pembagian</button><button class="btn2" onclick="kolAtur(\'selip\')">Atur selip</button><button class="btn2" onclick="kolAtur(\'penjaga\')">Atur penjaga VPS</button></div>' +
+      '<div class="card"><div class="h">Dana Dukungan</div>' + row('Tersedia dipinjamkan', usdt(dk[0])) + row('Sedang dipinjam', usdt(dk[1])) + row('Kerugian tercatat', usdt(dk[2])) +
+      '<div class="two"><button class="btn" onclick="kolSuntik()">Suntik USDT</button><button class="btn2" style="margin-top:12px" onclick="kolForm(\'Tarik dukungan\',[[\'Jumlah USDT\']],\'Tarik\',v=>()=>wkol().tarikDukungan(u18(v[0])))">Tarik</button></div>' +
+      '<button class="btn2" onclick="kolForm(\'Atur dukungan toko\',[[\'Alamat toko\',\'\',\'text\'],[\'Porsi pinjaman maksimum (%)\',\'50\'],[\'Plafon USDT (0 untuk mematikan)\']],\'Simpan\',v=>()=>wkol().aturDukungan(v[0],bpsIn(v[1]),u18(v[2])))">Atur dukungan per toko</button><div class="note">Dukungan hanya untuk toko dengan reputasi. Porsi 50% berarti penjual meminjam setengah jaminan dan mengunci sisanya sendiri.</div></div>' +
+      '<div class="card"><div class="h">Pesanan tanpa jaminan</div>' + row('Batas bawah', rp(num(fl))) + row('Batas atas', rp(num(cp))) +
+      '<button class="btn2" onclick="kolForm(\'Batas tanpa jaminan\',[[\'Batas bawah (Rp)\',\'0\',\'numeric\'],[\'Batas atas (Rp)\',\'' + num(cp) + '\',\'numeric\']],\'Simpan\',v=>()=>wesc().setTanpaJaminanBatas(parseInt(v[0],10),parseInt(v[1],10)))">Atur batas bawah dan atas</button>' +
+      '<div class="note">Penjual mengatur rentang sendiri; pembeli bisa mengajukan di rentang ini dan penjual boleh menolak.</div></div>' +
+      '<div class="card"><div class="h">Escrow v4</div><div class="mono" style="word-break:break-all">' + ESC + '</div>' + row('Kolam tersambung', kad.toLowerCase() === KOLAM.toLowerCase() ? 'Ya' : 'TIDAK COCOK') +
+      '<button class="btn2" onclick="kolForm(\'Modul pembayar\',[[\'Alamat modul (mis. Agrikultur)\',\'\',\'text\'],[\'Aktif (1) atau cabut (0)\',\'1\',\'numeric\']],\'Simpan\',v=>()=>wesc().setModul(v[0],v[1]===\'1\'))">Daftarkan / cabut modul</button><div class="note">Modul terdaftar boleh membayar jaminan pembeli atas nama pengguna.</div></div>';
+  } catch (e) { $('adm').innerHTML = '<div class="card bad"><div class="t">Gagal memuat Kolam: ' + esc(errText(e)) + '</div></div>'; }
+}
+async function kolJalan() { if (await tx('Jalankan Kolam', () => wkol().jalankan(0))) admKolam(); }
+function kolTarik(j) { kolForm(j === 'usdt' ? 'Tarik USDT' : 'Tarik INDC', [['Jumlah']], 'Tarik ke wallet Dev', v => () => j === 'usdt' ? wkol().tarikUsdt(u18(v[0])) : wkol().tarikIndc(u18(v[0]))); }
+function kolAtur(k) {
+  if (k === 'batas') kolForm('Atur batas', [['Minimum eksekusi (USDT)', '100'], ['Maks per eksekusi (USDT)', '500']], 'Simpan', v => () => wkol().aturBatas(u18(v[0]), u18(v[1])));
+  else if (k === 'bagi') kolForm('Atur pembagian', [['Beli INDC (% dari fee)', '70'], ['Bakar (% dari fee, maks sama dengan beli)', '70']], 'Simpan', v => () => wkol().aturBagi(bpsIn(v[0]), bpsIn(v[1])));
+  else if (k === 'selip') kolForm('Atur selip', [['Toleransi selip (%)', '3']], 'Simpan', v => () => wkol().aturSelip(bpsIn(v[0])));
+  else kolForm('Penjaga VPS', [['Alamat wallet penjaga', '', 'text'], ['Aktif (1) atau cabut (0)', '1', 'numeric']], 'Simpan', v => () => wkol().aturPenjaga(v[0], v[1] === '1'));
+}
+async function kolSuntik() {
+  kolForm('Suntik dukungan', [['Jumlah USDT']], 'Suntik', v => async () => {
+    const need = u18(v[0]), U = new ethers.Contract(USDT, USDT_ABI, _signer);
+    const al = await U.allowance(_wallet, KOLAM);
+    if (al.lt(need)) { toast('Setujui izin USDT ke Kolam di wallet…', 60000); const t = await U.approve(KOLAM, need); await t.wait(); }
+    return wkol().suntikDukungan(need);
+  });
+}
+
 /* ============ BAGIKAN, TOKO, TANYA JAWAB ============ */
 const tautanProduk = id => location.origin + location.pathname + '?p=' + id;
 const tautanToko = a => location.origin + location.pathname + '?toko=' + a;
@@ -1520,7 +1604,7 @@ function bukaTautan() {
 }
 
 /* ============ PESANAN (ESCROW) ============ */
-const ESC = '0xCD18f5574B33C642ee4e37dD9b240f68F9CAA300';                                                      // alamat BazaarEscrow (isi setelah deploy; kosong = pemesanan belum dibuka)
+const ESC = '0x9c9EDD8E59dA4BB99375FBa407101fe6A96aFa3E';                                                      // alamat BazaarEscrow (isi setelah deploy; kosong = pemesanan belum dibuka)
 const USDT = '0x55d398326f99059fF775485246999027B3197955';          // USDT (BSC-USD) di BSC, 18 desimal. Cek ulang di BscScan sebelum dipakai
 const ADMIN_WA = '';                                                 // nomor WhatsApp admin format 62..., opsional
 const escAktif = () => /^0x[0-9a-fA-F]{40}$/.test(ESC);
@@ -1534,8 +1618,18 @@ const ESC_ABI = [
  'function sellerLock(uint256)', 'function buyerLock(uint256)', 'function cancelBeforePayment(uint256)', 'function markShipped(uint256,uint8,bytes32)', 'function cancelNoShip(uint256)',
  'function confirmReceived(uint256)', 'function autoComplete(uint256)', 'function openDispute(uint256,uint8,bytes32)', 'function expireDispute(uint256)',
  'function resolveDispute(uint256,bool)', 'function setRate(uint256)', 'function setPaused(bool)',
+ 'function createOrderNoStake(uint256,uint32,uint256,bytes32,uint8) returns (uint256)', 'function sellerLockSupported(uint256)', 'function noStake(uint256) view returns (bool)', 'function sponsorAmt(uint256) view returns (uint256)',
+ 'function tjFloorIDR() view returns (uint256)', 'function tjCapIDR() view returns (uint256)', 'function tjOn(address) view returns (bool)', 'function tjMin(address) view returns (uint256)', 'function tjMax(address) view returns (uint256)', 'function jaminanOff(address) view returns (bool)',
+ 'function aturOpsi(bool,bool,uint256,uint256)', 'function setTanpaJaminanBatas(uint256,uint256)', 'function setModul(address,bool)', 'function modul(address) view returns (bool)', 'function kolam() view returns (address)',
  'event OrderCreated(uint256 indexed id, address indexed buyer, address indexed seller, uint256 productId, uint32 qty, uint256 baseIDR)'
 ];
+const KOLAM = '0x80e4303Cdae311B1407A7933Bc81f31122D7f174';
+const KOLAM_ABI = ['function kompartemen() view returns (uint256,uint256,uint256)', 'function dukungan() view returns (uint256,uint256,uint256)', 'function batasDukungan(address,uint256) view returns (uint256)',
+ 'function minUsdt() view returns (uint256)', 'function batasPerEksekusi() view returns (uint256)', 'function buybackBps() view returns (uint16)', 'function burnBps() view returns (uint16)', 'function selipBps() view returns (uint16)',
+ 'function totalUsdtDiproses() view returns (uint256)', 'function totalIndcDibeli() view returns (uint256)', 'function totalIndcDibakar() view returns (uint256)', 'function siapJalan() view returns (bool)', 'function penjaga(address) view returns (bool)',
+ 'function jalankan(uint256)', 'function tarikUsdt(uint256)', 'function tarikIndc(uint256)', 'function suntikDukungan(uint256)', 'function tarikDukungan(uint256)', 'function aturDukungan(address,uint16,uint256)',
+ 'function aturBatas(uint256,uint256)', 'function aturBagi(uint16,uint16)', 'function aturSelip(uint16)', 'function aturPenjaga(address,bool)'];
+const kol = () => new ethers.Contract(KOLAM, KOLAM_ABI, _rp), wkol = () => new ethers.Contract(KOLAM, KOLAM_ABI, _signer);
 const USDT_ABI = ['function balanceOf(address) view returns (uint256)', 'function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'];
 const KURIR_N = { 1: 'JNE', 2: 'J&T', 3: 'SiCepat', 4: 'AnterAja' };
 const ALASAN = [[1, 'Barang tidak sampai'], [2, 'Tidak sesuai spesifikasi'], [3, 'Rusak atau cacat'], [4, 'Isi paket kurang']];
@@ -1631,6 +1725,12 @@ async function openOrder(id) {
     const [pay, ship, complaint, transit, grace, lokal] = await Promise.all([E.payWindow(), E.shipWindow(), E.complaintWindow(), E.maxTransit(), E.adminGrace(), E.localWindow()]);
     _win = { pay: num(pay), ship: num(ship), complaint: num(complaint), transit: num(transit), grace: num(grace), lokal: num(lokal) };
     const sp = await ambilTerverifikasi('spek', o.metaHash, _spec);
+    o.ns = false; o.duk = null; o.pinjam = 0; _opsiCh = null;
+    try { o.ns = await E.noStake(id); if (o.status >= 3) o.pinjam = num(await E.sponsorAmt(id)); } catch (e) {}
+    if (peran === 'penjual' && o.status === 1) {
+      try { await bacaOpsiCh(o.seller); } catch (e) {}
+      if (!o.ns) { try { o.duk = num(await kol().batasDukungan(o.seller, o.sellerStake)); } catch (e) { o.duk = null; } }
+    }
     let info = {}, lacak = null;
     if (peran !== 'admin') {
       try { info = await apiGet('/bazaar/pesanan/' + id + '/buka'); } catch (e) { info = { err: errText(e) }; }
@@ -1645,6 +1745,7 @@ function ringkasO(o, peran, sp) {
   return '<div class="card"><div class="h">' + esc(sp ? sp.nama : 'Produk #' + o.productId) + ' × ' + o.qty + '</div>' +
     '<div class="row"><span>Total barang + ongkir</span><b>' + rp(o.baseIDR) + '</b></div>' +
     (peran !== 'admin' ? '<div class="row"><span>Jaminan USDT kamu</span><b>' + usdt(mine) + '</b></div><div class="row"><span>Fee platform kamu</span><b>' + usdt(fee) + '</b></div>' : '') +
+    (o.ns ? '<div class="row"><span>Jenis pesanan</span><b>Tanpa jaminan (hanya fee dikunci)</b></div>' : '') + (o.pinjam ? '<div class="row"><span>Jaminan dipinjam dari Kolam</span><b>' + usdt(o.pinjam) + '</b></div>' : '') +
     '<div class="row"><span>Cara terima</span><b>' + (o.mode === 1 ? 'Ambil di toko' : o.mode === 2 ? 'Diantar toko' : 'Kurir') + '</b></div><div class="row"><span>Kurs terkunci</span><b>' + rp(o.rate) + ' / USDT</b></div>' +
     '<div class="note">Rupiah dibayar pembeli langsung ke rekening penjual. Indocoin tidak memegang uang barang; USDT di sini hanya jaminan.</div></div>';
 }
@@ -1672,8 +1773,13 @@ function aksiO(o, peran, info, lacak) {
   const batalBtn = b('Batalkan pesanan', 'batalO(' + o.id + ')', 'btn2');
   if (o.status === 1) {
     const dl = o.createdAt + W.pay;
-    if (peran === 'penjual') h += '<div class="card"><div class="h">Pesanan baru</div><div class="t"><b>Pembeli sudah menyetor jaminan.</b> Silakan setor jaminan kamu <b>' + usdt(o.sellerStake) + '</b> untuk akad transaksi. Batas: ' + sisa(dl) + '.</div><div class="note">Jika sampai batas waktu kamu belum menyetor, pesanan batal otomatis dan jaminan pembeli kembali. Setelah jaminanmu masuk, rekeningmu terbuka untuk pembeli. Jaminan kembali penuh saat pesanan selesai.</div>' + b('Setor jaminan', 'kunciO(' + o.id + ')') + b('Tolak pesanan', 'batalO(' + o.id + ')', 'btn2') + '</div>';
-    else h += '<div class="card warn"><div class="t"><b>Jaminanmu sudah masuk.</b> Menunggu penjual menyetor jaminan untuk akad. Batas: ' + sisa(dl) + '. Jika penjual tidak menyetor sampai batas, jaminanmu kembali otomatis (kamu atau siapa pun bisa memicunya).</div></div>' + batalBtn + (now > dl ? b('Kembalikan jaminan sekarang', 'batalO(' + o.id + ')', 'btn red') : '');
+    if (peran === 'penjual' && o.ns) {
+      const c = _opsiCh, dlm = c && c.tanpa && o.baseIDR >= c.min && o.baseIDR <= c.max;
+      h += '<div class="card warn"><div class="h">Pembeli mengajukan tanpa jaminan</div><div class="t">Pesanan ' + rp(o.baseIDR) + '. Pembeli hanya mengunci fee. Jika kamu terima, kamu juga mengunci fee kamu <b>' + usdt(o.sellerStake) + '</b>. Batas: ' + sisa(dl) + '.</div>' +
+        '<div class="row"><span>Sesuai aturan tokomu</span><b style="color:' + (dlm ? 'var(--green)' : 'var(--red)') + '">' + (dlm ? 'Ya, dalam rentang' : (c && c.tanpa ? 'Di luar rentangmu' : 'Kamu belum mengaktifkan')) + '</b></div>' +
+        '<div class="note">Pastikan kamu kenal pembeli. Uang barang dibayar langsung ke rekeningmu, tanpa perlindungan USDT. Jika menolak, fee pembeli kembali penuh.</div>' + b('Terima dan setor fee', 'kunciO(' + o.id + ')') + b('Tolak pesanan', 'batalO(' + o.id + ')', 'btn2') + '</div>';
+    } else if (peran === 'penjual') h += '<div class="card"><div class="h">Pesanan baru</div><div class="t"><b>Pembeli sudah menyetor jaminan.</b> Silakan setor jaminan kamu <b>' + usdt(o.sellerStake) + '</b> untuk akad transaksi. Batas: ' + sisa(dl) + '.</div><div class="note">Jika sampai batas waktu kamu belum menyetor, pesanan batal otomatis dan jaminan pembeli kembali. Setelah jaminanmu masuk, rekeningmu terbuka untuk pembeli. Jaminan kembali penuh saat pesanan selesai.</div>' + b('Setor jaminan', 'kunciO(' + o.id + ')') + (o.duk > 0 ? '<div class="note">Tokomu punya Dukungan Indocoin: kamu bisa meminjam sampai <b>' + usdt(o.duk) + '</b> dari jaminan ini. Sisanya tetap dari kamu.</div>' + b('Setor dengan dukungan Kolam', 'dukungO(' + o.id + ',' + o.duk + ')', 'btn2') : '') + b('Tolak pesanan', 'batalO(' + o.id + ')', 'btn2') + '</div>';
+    else h += '<div class="card warn"><div class="t"><b>' + (o.ns ? 'Fee kamu sudah masuk (pesanan tanpa jaminan).' : 'Jaminanmu sudah masuk.') + '</b> Menunggu penjual ' + (o.ns ? 'menerima atau menolak.' : 'menyetor jaminan untuk akad.') + ' Batas: ' + sisa(dl) + '. Jika penjual tidak menyetor sampai batas, jaminanmu kembali otomatis (kamu atau siapa pun bisa memicunya).</div></div>' + batalBtn + (now > dl ? b('Kembalikan jaminan sekarang', 'batalO(' + o.id + ')', 'btn red') : '');
   } else if (o.status === 3) {
     const dl = o.paidAt + W.ship;
     if (peran === 'pembeli') {
@@ -1728,6 +1834,14 @@ function kunciO(id) {
     const ok = await tx('Kunci jaminan', () => wesc().sellerLock(id));
     openOrder(id); return ok;
   } });
+}
+function dukungO(id, duk) {
+  const o = _ord[id];
+  pop({ title: 'Setor dengan dukungan Kolam', html: '<div class="pop-l">Total jaminan: <b>' + usdt(o.sellerStake) + '</b></div><div class="pop-l">Dipinjam dari Kolam: <b id="dkB"></b></div><div class="pop-l">Dari kamu: <b id="dkO"></b></div><div class="note">Pinjaman otomatis dilunasi dari jaminan saat pesanan selesai. Jika kamu kalah sengketa, pinjaman bisa tidak kembali penuh dan itu mengurangi reputasi tokomu.</div>', ok: 'Setor', onOk: async () => {
+    try { const b = await kol().batasDukungan(o.seller, o.sellerStake); await ensureUsdt(o.sellerStake.sub(b).mul(102).div(100)); } catch (e) { toast(errText(e), 8000); return false; }
+    closePop(); const ok = await tx('Setor dengan dukungan', () => wesc().sellerLockSupported(id)); openOrder(id); return ok;
+  } });
+  (async () => { try { const b = await kol().batasDukungan(o.seller, o.sellerStake); $('dkB').textContent = usdt(b); $('dkO').textContent = usdt(o.sellerStake.sub(b)); } catch (e) {} })();
 }
 function batalO(id) { pop({ title: 'Batalkan pesanan?', lines: ['Jaminan pembeli dikembalikan penuh. Stok produk dikembalikan.'], ok: 'Ya, batalkan', red: true, onOk: async () => { closePop(); if (await tx('Batalkan pesanan', () => wesc().cancelBeforePayment(id))) openOrder(id); } }); }
 
@@ -1822,11 +1936,14 @@ async function pesanForm(id) {
   const p = _prods.find(x => x.id === id); if (!p) return;
   if (p.seller.toLowerCase() === _wallet.toLowerCase()) return toast('Ini produkmu sendiri');
   try { const r = await fetch(API + '/bazaar/wa/ada/' + p.seller); if (!(await r.json()).ada) return toast('Penjual belum melengkapi data pengiriman, belum bisa dipesan', 6000); } catch (e) { return toast('Layanan belum bisa dihubungi, coba lagi', 5000); }
-  _ong = null; _mode = 0; _opsiT = {}; _oid = id;
+  _ong = null; _mode = 0; _opsiT = {}; _oid = id; _tj = false; _ongI = -1; _tjI = null;
+  try { const E = esc_(); const [off, fl, cp] = await Promise.all([E.jaminanOff(p.seller), E.tjFloorIDR(), E.tjCapIDR()]); _tjI = { off, floor: num(fl), cap: num(cp) }; } catch (e) { _tjI = null; }
+  if (_tjI && _tjI.off && !(_tjI.cap > 0)) return toast('Toko ini sedang tidak menerima pesanan', 5000);
+  if (_tjI && _tjI.off) _tj = true;
   try { const ro = await fetch(API + '/bazaar/opsikirim/' + p.seller.toLowerCase()); if (ro.ok) _opsiT = await ro.json(); } catch (e) {}
   const sp = _spec[p.metaHash.toLowerCase()] || {};
   pop({ title: 'Pesan: ' + esc(sp.nama || 'Produk #' + id), html:
-    '<label class="l" for="oQty">Jumlah (stok ' + p.stock + ')</label><input class="inp" id="oQty" inputmode="numeric" value="1" oninput="ongReset()">' + modeHtml(id) +
+    '<label class="l" for="oQty">Jumlah (stok ' + p.stock + ')</label><input class="inp" id="oQty" inputmode="numeric" value="1" oninput="ongReset()">' + modeHtml(id) + tjHtml() +
     '<label class="l" for="oNama">Nama penerima</label><input class="inp" id="oNama" maxlength="80">' +
     '<label class="l" for="oHp">Nomor HP penerima</label><input class="inp" id="oHp" inputmode="tel" maxlength="20">' +
     '<div id="oAlmBox"><label class="l" for="oAlamat">Alamat lengkap</label><textarea class="inp" id="oAlamat" rows="3" maxlength="250" style="height:auto;padding:10px" placeholder="Jalan, nomor, RT/RW, patokan"></textarea>' +
@@ -1839,6 +1956,18 @@ async function pesanForm(id) {
     ok: 'Buat pesanan', onOk: () => buatPesanan(id, p) });
 }
 
+let _tj = false, _ongI = -1, _tjI = null;
+function tjHtml() {
+  const t = _tjI; if (!t || !(t.cap > 0)) return '';
+  const opt = (v, judul, ket, ok) => '<label class="chk" style="margin:0;padding:8px 0;border-bottom:1px solid #EEF2F7;' + (ok ? '' : 'opacity:.55') + '"><input type="radio" name="oJ" ' + (ok ? '' : 'disabled ') + ((_tj === v) ? 'checked ' : '') + 'onchange="setTj(' + v + ')"><span style="flex:1"><b>' + judul + '</b><br><span class="note" style="margin:0">' + ket + '</span></span></label>';
+  return '<div class="h" style="margin-top:12px">Jaminan</div>' +
+    opt(false, 'Dengan jaminan', t.off ? 'Toko ini tidak menerima pesanan berjaminan' : 'Seluruh nilai pesanan dijaminkan USDT. Paling aman.', !t.off) +
+    opt(true, 'Ajukan tanpa jaminan', 'Hanya fee platform yang dikunci. Untuk pesanan ' + rp(t.floor) + ' sampai ' + rp(t.cap) + '. Penjual boleh menolak.', true) +
+    '<div id="oTjW"></div>';
+}
+function tjWarn() { const e = $('oTjW'); if (e) e.innerHTML = _tj ? '<div class="note" style="color:var(--red);font-weight:700">Tanpa jaminan, uang barangmu tidak terlindungi USDT. Gunakan hanya untuk penjual yang kamu kenal. Jika sengketa dan penjual kalah, fee kamu kembali penuh, tapi uang barang harus kamu urus sendiri dengan penjual.</div>' : ''; }
+function setTj(v) { _tj = v; tjWarn(); if (_mode !== 0) sumLokal(_oid); else if (_ong && _ongI >= 0) ongPilih(_oid, _ongI); }
+const lockRow = t => _tj ? '<div class="row"><span>Fee USDT dikunci (taksiran)</span><b>' + usdt(t.fee) + '</b></div><div class="note">Tanpa jaminan: hanya fee yang dikunci. Penjual bisa menolak, fee kembali penuh.</div>' : '<div class="row"><span>Jaminan USDT (taksiran)</span><b>' + usdt(t.stake) + '</b></div>';
 function modeHtml(id) {
   const o = _opsiT || {};
   const opt = (m, judul, ket, ok, kenapa) => '<label class="chk" style="margin:0;padding:8px 0;border-bottom:1px solid #EEF2F7;' + (ok ? '' : 'opacity:.55') + '"><input type="radio" name="oM" ' + (ok ? '' : 'disabled ') + (m === 0 ? 'checked ' : '') + 'onchange="setMode(' + m + ',' + id + ')"><span style="flex:1"><b>' + judul + '</b><br><span class="note" style="margin:0">' + ket + '</span>' + (ok ? '' : '<br><span style="font-size:11px;color:var(--red)">' + kenapa + '</span>') + '</span></label>';
@@ -1878,7 +2007,7 @@ async function cekOngkir(id) {
   } catch (e) { $('oOng').innerHTML = '<div class="note" style="color:var(--red)">' + esc(errText(e)) + '</div>'; }
 }
 async function ongPilih(id, i) {
-  _ong = window._ongList[i];
+  _ong = window._ongList[i]; _ongI = i;
   const p = _prods.find(x => x.id === id), qty = parseInt($('oQty').value, 10);
   try {
     const E = esc_(), [r, buf, f] = await Promise.all([E.rate(), E.bufferBps(), reg().getFee(id)]);
@@ -1903,9 +2032,13 @@ async function buatPesanan(id, p) {
     const E0 = esc_(), [r0, buf0] = await Promise.all([E0.rate(), E0.bufferBps()]);
     let bps0; if (_mode === 0) { const f0 = await reg().getFee(id); bps0 = Number(f0.buyerBps); } else bps0 = Number(await E0.localFeeBps());
     const tk = taksir(p.price * qty, ship, num(r0), Number(buf0), bps0);
-    await ensureUsdt(tk.stake.mul(102).div(100));
-    toast('Setor jaminan dan buat pesanan: konfirmasi di wallet…', 60000);
-    const t = _mode === 0 ? await wesc().createOrder(id, qty, ship, a.hash) : await wesc().createOrderLocal(id, qty, ship, a.hash, _mode);
+    if (_tj) {
+      const T = _tjI || {}, nilai = p.price * qty + ship;
+      if (nilai < T.floor || nilai > T.cap) { toast('Pesanan tanpa jaminan hanya untuk ' + rp(T.floor) + ' sampai ' + rp(T.cap), 7000); return; }
+    }
+    await ensureUsdt((_tj ? tk.fee : tk.stake).mul(102).div(100));
+    toast((_tj ? 'Setor fee dan ajukan pesanan' : 'Setor jaminan dan buat pesanan') + ': konfirmasi di wallet…', 60000);
+    const t = _tj ? await wesc().createOrderNoStake(id, qty, ship, a.hash, _mode) : _mode === 0 ? await wesc().createOrder(id, qty, ship, a.hash) : await wesc().createOrderLocal(id, qty, ship, a.hash, _mode);
     toast('Menunggu konfirmasi jaringan…', 60000);
     const rc = await t.wait(), iface = new ethers.utils.Interface(ESC_ABI);
     const ev = rc.logs.map(l => { try { return iface.parseLog(l); } catch (e) { return null; } }).find(x => x && x.name === 'OrderCreated');
