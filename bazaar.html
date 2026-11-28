@@ -534,14 +534,14 @@ async function ensureSesi() {
   if (_tok && _tok.exp > Date.now() + 60000 && _tok.w === _wallet.toLowerCase()) return;
   toast('Tanda tangani pesan di wallet (gratis, tanpa gas)…', 30000);
   const h = await signedHeaders('sesi', new Uint8Array(0));
-  const r = await fetch(API + '/bazaar/sesi', { method: 'POST', headers: h });
+  const r = await fetch(API + '/bazaar/sesi', { method: 'POST', headers: h }).catch(e => { throw new Error('Gagal menghubungi layanan (sesi): ' + (e && e.message || e)); });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Gagal membuat sesi');
   _tok = { token: j.token, exp: j.exp, w: _wallet.toLowerCase() };
 }
 async function apiPost(path, body, contentType) {
   await ensureSesi();
-  const r = await fetch(API + path, { method: 'POST', headers: { 'x-wallet': _wallet, 'x-token': _tok.token, 'Content-Type': contentType }, body });
+  const r = await fetch(API + path, { method: 'POST', headers: { 'x-wallet': _wallet, 'x-token': _tok.token, 'Content-Type': contentType }, body }).catch(e => { _tok = null; throw new Error('Gagal menghubungi layanan (' + path + '): ' + (e && e.message || e)); });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || ('Gagal (' + r.status + ')'));
   return j;
