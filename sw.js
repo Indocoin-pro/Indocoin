@@ -14,6 +14,7 @@ const CACHE_FILES = [
   "/indocoin-master",
   "/indc-market.html",
   "/dashboard.html",
+  "/staking-v4.html",
   "/indocoin-city.html",
   "/earn.html",
   "/ecommerce-riwayat.html",
