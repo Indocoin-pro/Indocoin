@@ -1389,6 +1389,44 @@ function createApp(deps) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
   }
 
+  // Wilayah Indonesia (provinsi sampai desa) untuk alamat berjenjang. Data statis, di-cache di memori.
+  const cacheWilayah = new Map(), cacheKodepos = new Map();
+  async function wilayahDaftar(req, url) {
+    const kode = String(url.searchParams.get('kode') || '');
+    if (!/^(\d{2}(\.\d{2}(\.\d{2})?)?)?$/.test(kode)) throw new HttpError(400, 'Kode wilayah tidak valid');
+    const hit = cacheWilayah.get(kode); if (hit) return hit;
+    const ip = String(req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'x');
+    catatPakai('wil:' + ip, jejakIp, 3600000, 600, 'Terlalu banyak permintaan, coba lagi nanti');
+    const jalur = kode === '' ? 'provinces' : kode.length === 2 ? 'regencies/' + kode : kode.length === 5 ? 'districts/' + kode : 'villages/' + kode;
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+    let r;
+    try { r = await fetch('https://wilayah.id/api/' + jalur + '.json', { signal: ctl.signal }); }
+    catch { throw new HttpError(503, 'Data wilayah belum bisa dimuat, coba lagi'); }
+    finally { clearTimeout(t); }
+    if (!r.ok) throw new HttpError(503, 'Data wilayah belum bisa dimuat, coba lagi');
+    const j = await r.json().catch(() => null);
+    if (!j || !Array.isArray(j.data)) throw new HttpError(502, 'Data wilayah tidak valid');
+    const out = { data: j.data.map((x) => ({ code: String(x.code), name: String(x.name).slice(0, 80) })) };
+    cacheWilayah.set(kode, out);
+    return out;
+  }
+  // Kode pos otomatis lewat Biteship Maps. Hasil di-cache; pembeli tetap bisa mengubahnya.
+  async function kodeposCari(req, url) {
+    const q = String(url.searchParams.get('q') || '').trim().slice(0, 120);
+    if (q.length < 3) throw new HttpError(400, 'Pencarian terlalu pendek');
+    const hit = cacheKodepos.get(q.toLowerCase()); if (hit) return hit;
+    const ip = String(req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'x');
+    catatPakai('pos:' + ip, jejakIp, 3600000, 120, 'Terlalu banyak permintaan, coba lagi nanti');
+    let r;
+    try { r = await deps.biteship('GET', '/v1/maps/areas?countries=ID&type=single&input=' + encodeURIComponent(q)); }
+    catch (e) { throw (e instanceof HttpError ? e : new HttpError(503, 'Kode pos belum bisa dicari')); }
+    const areas = r.status === 200 && r.json && Array.isArray(r.json.areas) ? r.json.areas : [];
+    const daftar = areas.map((x) => ({ nama: String(x.name || '').slice(0, 120), kodePos: String(x.postal_code || '') })).filter((x) => /^\d{5}$/.test(x.kodePos)).slice(0, 5);
+    const out = { daftar };
+    if (daftar.length) cacheKodepos.set(q.toLowerCase(), out);
+    return out;
+  }
+
   async function tangani(req, res) {
     const url = new URL(req.url, 'http://x');
     const bagian = url.pathname.split('/').filter(Boolean); // ['bazaar', ...]
@@ -1396,6 +1434,8 @@ function createApp(deps) {
     const [, a, b, c] = bagian;
 
     if (req.method === 'GET' && a === 'health') return kirimJson(res, 200, { ok: true });
+    if (req.method === 'GET' && a === 'wilayah' && !b) return kirimJson(res, 200, await wilayahDaftar(req, url));
+    if (req.method === 'GET' && a === 'kodepos' && !b) return kirimJson(res, 200, await kodeposCari(req, url));
 
     // Baca publik
     if (req.method === 'GET' && (a === 'foto' || a === 'spek' || a === 'profil') && b && !c) {

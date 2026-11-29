@@ -1946,14 +1946,17 @@ async function pesanForm(id) {
     '<label class="l" for="oQty">Jumlah (stok ' + p.stock + ')</label><input class="inp" id="oQty" inputmode="numeric" value="1" oninput="ongReset()">' + modeHtml(id) + tjHtml() +
     '<label class="l" for="oNama">Nama penerima</label><input class="inp" id="oNama" maxlength="80">' +
     '<label class="l" for="oHp">Nomor HP penerima</label><input class="inp" id="oHp" inputmode="tel" maxlength="20">' +
-    '<div id="oAlmBox"><label class="l" for="oAlamat">Alamat lengkap</label><textarea class="inp" id="oAlamat" rows="3" maxlength="250" style="height:auto;padding:10px" placeholder="Jalan, nomor, RT/RW, patokan"></textarea>' +
-    '<label class="l" for="oKec">Kecamatan (opsional)</label><input class="inp" id="oKec" maxlength="80">' +
-    '<label class="l" for="oKota">Kota / kabupaten</label><input class="inp" id="oKota" maxlength="80"><div id="oPosBox">' +
-    '<label class="l" for="oPos">Kode pos</label><input class="inp" id="oPos" inputmode="numeric" maxlength="5" oninput="ongReset()"></div></div>' +
+    '<div id="oAlmBox"><label class="l" for="oProv">Provinsi</label><select class="inp" id="oProv" onchange="wilGanti(\'prov\')"><option value="">Memuat…</option></select>' +
+    '<label class="l" for="oKota">Kota / kabupaten</label><select class="inp" id="oKota" disabled onchange="wilGanti(\'kota\')"><option value="">Pilih kota/kabupaten</option></select>' +
+    '<label class="l" for="oKec">Kecamatan</label><select class="inp" id="oKec" disabled onchange="wilGanti(\'kec\')"><option value="">Pilih kecamatan</option></select>' +
+    '<label class="l" for="oDesa">Desa / kelurahan</label><select class="inp" id="oDesa" disabled onchange="wilGanti(\'desa\')"><option value="">Pilih desa/kelurahan</option></select>' +
+    '<label class="l" for="oAlamat">Alamat lengkap</label><textarea class="inp" id="oAlamat" rows="3" maxlength="250" style="height:auto;padding:10px" placeholder="Jalan, nomor, RT/RW, patokan"></textarea><div id="oPosBox">' +
+    '<label class="l" for="oPos">Kode pos</label><input class="inp" id="oPos" inputmode="numeric" maxlength="5" oninput="ongReset()"><div class="note" id="oPosNote" style="margin-top:4px">Terisi otomatis setelah memilih desa. Periksa, boleh diubah.</div></div></div>' +
     '<label class="l" for="oCat">Catatan (opsional)</label><input class="inp" id="oCat" maxlength="150">' +
     '<div id="oKurBox"><button class="btn2" type="button" onclick="cekOngkir(' + id + ')">Cek ongkir</button><div id="oOng"></div></div><div id="oSum"></div>' +
     '<div class="note">Alamatmu disimpan terenkripsi dan hanya dibuka untuk penjual setelah jaminanmu terkunci. Dihapus 30 hari setelah pesanan selesai. Kamu membayar rupiah langsung ke penjual, bukan ke Indocoin.</div>',
     ok: 'Buat pesanan', onOk: () => buatPesanan(id, p) });
+  wilIsi('oProv', '', 'Pilih provinsi');
 }
 
 let _tj = false, _ongI = -1, _tjI = null;
@@ -1968,6 +1971,36 @@ function tjHtml() {
 function tjWarn() { const e = $('oTjW'); if (e) e.innerHTML = _tj ? '<div class="note" style="color:var(--red);font-weight:700">Tanpa jaminan, uang barangmu tidak terlindungi USDT. Gunakan hanya untuk penjual yang kamu kenal. Jika sengketa dan penjual kalah, fee kamu kembali penuh, tapi uang barang harus kamu urus sendiri dengan penjual.</div>' : ''; }
 function setTj(v) { _tj = v; tjWarn(); if (_mode !== 0) sumLokal(_oid); else if (_ong && _ongI >= 0) ongPilih(_oid, _ongI); }
 const lockRow = t => _tj ? '<div class="row"><span>Fee USDT dikunci (taksiran)</span><b>' + usdt(t.fee) + '</b></div><div class="note">Tanpa jaminan: hanya fee yang dikunci. Penjual bisa menolak, fee kembali penuh.</div>' : '<div class="row"><span>Jaminan USDT (taksiran)</span><b>' + usdt(t.stake) + '</b></div>';
+const _wilC = {};
+async function wilAmbil(kode) {
+  if (_wilC[kode]) return _wilC[kode];
+  const r = await fetch(API + '/bazaar/wilayah?kode=' + encodeURIComponent(kode)), j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Data wilayah gagal dimuat');
+  return (_wilC[kode] = j.data);
+}
+async function wilIsi(id, kode, label) {
+  const el = $(id); if (!el) return;
+  el.disabled = true; el.innerHTML = '<option value="">Memuat…</option>';
+  try { const d = await wilAmbil(kode); el.innerHTML = '<option value="">' + label + '</option>' + d.map(x => '<option value="' + esc(x.code) + '">' + esc(x.name) + '</option>').join(''); el.disabled = false; }
+  catch (e) { el.innerHTML = '<option value="">Gagal memuat, buka ulang form</option>'; toast(errText(e), 5000); }
+}
+function wilReset(ids) { const L = { oKota: 'Pilih kota/kabupaten', oKec: 'Pilih kecamatan', oDesa: 'Pilih desa/kelurahan' }; ids.forEach(i => { const e = $(i); if (e) { e.innerHTML = '<option value="">' + L[i] + '</option>'; e.disabled = true; } }); }
+const selTeks = id => { const e = $(id); return e && e.selectedIndex > 0 ? e.options[e.selectedIndex].text : ''; };
+function wilGanti(lv) {
+  if (lv === 'prov') { wilReset(['oKota', 'oKec', 'oDesa']); const k = $('oProv').value; if (k) wilIsi('oKota', k, 'Pilih kota/kabupaten'); }
+  else if (lv === 'kota') { wilReset(['oKec', 'oDesa']); const k = $('oKota').value; if (k) wilIsi('oKec', k, 'Pilih kecamatan'); }
+  else if (lv === 'kec') { wilReset(['oDesa']); const k = $('oKec').value; if (k) wilIsi('oDesa', k, 'Pilih desa/kelurahan'); }
+  else if ($('oDesa').value) cariPos();
+}
+async function cariPos() {
+  const n = $('oPosNote'), q = [selTeks('oDesa'), selTeks('oKec'), selTeks('oKota')].join(' ').replace(/\b(Kabupaten|Kota)\b/gi, '').replace(/\s+/g, ' ').trim();
+  if (n) n.textContent = 'Mencari kode pos…';
+  try {
+    const r = await fetch(API + '/bazaar/kodepos?q=' + encodeURIComponent(q)), j = await r.json().catch(() => ({}));
+    if (r.ok && j.daftar && j.daftar.length) { $('oPos').value = j.daftar[0].kodePos; ongReset(); if (n) n.textContent = 'Terisi otomatis dari ' + j.daftar[0].nama + '. Periksa, boleh diubah.'; }
+    else if (n) n.textContent = 'Kode pos tidak ditemukan otomatis. Isi sendiri 5 angka.';
+  } catch (e) { if (n) n.textContent = 'Kode pos belum bisa dicari. Isi sendiri 5 angka.'; }
+}
 function modeHtml(id) {
   const o = _opsiT || {};
   const opt = (m, judul, ket, ok, kenapa) => '<label class="chk" style="margin:0;padding:8px 0;border-bottom:1px solid #EEF2F7;' + (ok ? '' : 'opacity:.55') + '"><input type="radio" name="oM" ' + (ok ? '' : 'disabled ') + (m === 0 ? 'checked ' : '') + 'onchange="setMode(' + m + ',' + id + ')"><span style="flex:1"><b>' + judul + '</b><br><span class="note" style="margin:0">' + ket + '</span>' + (ok ? '' : '<br><span style="font-size:11px;color:var(--red)">' + kenapa + '</span>') + '</span></label>';
@@ -2018,14 +2051,14 @@ async function ongPilih(id, i) {
 async function buatPesanan(id, p) {
   const v = k => $(k).value.trim(), qty = parseInt(v('oQty'), 10);
   if (!(qty >= 1) || qty > p.stock) { toast('Jumlah harus 1 sampai ' + p.stock); return false; }
-  const wajib = _mode === 0 ? [['oNama', 'Nama penerima'], ['oHp', 'Nomor HP'], ['oAlamat', 'Alamat lengkap'], ['oKota', 'Kota'], ['oPos', 'Kode pos']] : _mode === 2 ? [['oNama', 'Nama penerima'], ['oHp', 'Nomor HP'], ['oAlamat', 'Alamat lengkap'], ['oKota', 'Kota']] : [['oNama', 'Nama pengambil'], ['oHp', 'Nomor HP']];
+  const wil = [['oProv', 'Provinsi'], ['oKota', 'Kota/kabupaten'], ['oKec', 'Kecamatan'], ['oDesa', 'Desa/kelurahan']], wajib = _mode === 0 ? [['oNama', 'Nama penerima'], ['oHp', 'Nomor HP'], ...wil, ['oAlamat', 'Alamat lengkap'], ['oPos', 'Kode pos']] : _mode === 2 ? [['oNama', 'Nama penerima'], ['oHp', 'Nomor HP'], ...wil, ['oAlamat', 'Alamat lengkap']] : [['oNama', 'Nama pengambil'], ['oHp', 'Nomor HP']];
   for (const [k, n] of wajib) if (!v(k)) { toast(n + ' wajib diisi'); return false; }
   if (_mode === 0 && !_ong) { toast('Cek ongkir dan pilih kurir dulu'); return false; }
   if (_mode === 1 && !_opsiT.ambil) { toast('Toko ini tidak menyediakan ambil di toko'); return false; }
   if (_mode === 2 && !_opsiT.antar) { toast('Toko ini tidak menyediakan antar'); return false; }
   const ship = _mode === 0 ? _ong.harga : _mode === 2 ? (_opsiT.biayaAntar || 0) : 0;
   let a;
-  try { a = await apiJson('/bazaar/alamat', { mode: _mode, nama: v('oNama'), hp: v('oHp'), alamat: _mode === 1 ? '' : v('oAlamat'), kecamatan: _mode === 1 ? '' : v('oKec'), kota: _mode === 1 ? '' : v('oKota'), kodePos: _mode === 0 ? v('oPos') : '', kurir: _mode === 0 ? _ong.kurir : 0, catatan: v('oCat') }); }
+  try { a = await apiJson('/bazaar/alamat', { mode: _mode, nama: v('oNama'), hp: v('oHp'), alamat: _mode === 1 ? '' : v('oAlamat'), kecamatan: _mode === 1 ? '' : (selTeks('oDesa') + ', ' + selTeks('oKec')).slice(0, 80), kota: _mode === 1 ? '' : (selTeks('oKota') + ', ' + selTeks('oProv')).slice(0, 80), kodePos: _mode === 0 ? v('oPos') : '', kurir: _mode === 0 ? _ong.kurir : 0, catatan: v('oCat') }); }
   catch (e) { toast(errText(e), 7000); return false; }
   closePop();
   try {
