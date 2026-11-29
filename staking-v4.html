@@ -133,7 +133,7 @@ input[type=number]:focus,select:focus{border-color:var(--blue);}
 <nav class="topnav">
   <div class="nav-left">
     <img src="1772782967104.png" class="nav-logo" alt="INDOCOIN" onerror="this.style.display='none'">
-    <div class="nav-brand"><span class="nav-brand-main">INDOCOIN</span><span class="nav-brand-sub">▸ STAKING V4 · build 21:30</span></div>
+    <div class="nav-brand"><span class="nav-brand-main">INDOCOIN</span><span class="nav-brand-sub">▸ STAKING V4 · build 21:48</span></div>
   </div>
   <div class="pool-badge" id="walletBtn" onclick="connectWallet()"><span class="pool-dot"></span>HUBUNGKAN</div>
 </nav>
@@ -341,16 +341,23 @@ async function connectWallet(){
 }
 const wS=()=>new ethers.Contract(SC.STAKE,ABI,signer);
 
+let _lp=0;
 async function loadPublic(tries=0){
+  const my=++_lp;
   try{
-    const n=(await rStake.tierCount()).toNumber(); tiers=[];
-    for(let i=0;i<n;i++){const t=await rStake.tiers(i);tiers.push({i,rate:t.rateBps,days:t.lockDays,active:t.active,min:t.minUsdt,max:t.maxUsdt,quota:t.quotaUsdt,staked:t.stakedUsdt});}
-    tokensPerUsd=await rStake.usdToTokens(ethers.utils.parseUnits('1',18));
-    freePool=await rStake.freePool(); paused=await rStake.depositPaused(); emerg=await rStake.emergencyMode();
+    const n=(await rStake.tierCount()).toNumber();
+    const [list,tpu,fp,pz,em]=await Promise.all([
+      Promise.all(Array.from({length:n},(_,i)=>rStake.tiers(i))),
+      rStake.usdToTokens(ethers.utils.parseUnits('1',18)),
+      rStake.freePool(), rStake.depositPaused(), rStake.emergencyMode()
+    ]);
+    if(my!==_lp)return;
+    tiers=list.map((t,i)=>({i,rate:t.rateBps,days:t.lockDays,active:t.active,min:t.minUsdt,max:t.maxUsdt,quota:t.quotaUsdt,staked:t.stakedUsdt}));
+    tokensPerUsd=tpu; freePool=fp; paused=pz; emerg=em;
     $('priceTxt').textContent='$'+(1/parseFloat(ethers.utils.formatUnits(tokensPerUsd,18))).toFixed(4);
     $('poolTxt').textContent=fmt(freePool,0)+' INDC';
   }catch(e){console.error(e);if(tries<RPCS.length-1){rpcI++;initRead();return loadPublic(tries+1);}$('priceTxt').textContent='—';toast('Gagal baca kontrak: '+String((e&&(e.reason||e.message))||e).slice(0,120));}
-  drawTiers();
+  if(my===_lp)drawTiers();
 }
 function drawTiers(){
   let h='';
@@ -367,13 +374,17 @@ function pickTier(i){const t=tiers[i];if(!t||!t.active||paused)return;selTier=i;
 function setAmt(v){$('amt').value=v;preview();}
 function setMax(){const t=tiers[selTier];if(!t)return;let m=wallet?usdtBal:t.max;if(m.gt(t.max))m=t.max;$('amt').value=ethers.utils.formatUnits(m,18).replace(/\.0$/,'');preview();}
 
-async function loadUser(){
+async function loadUser(tries=0){
   try{
-    usdtBal=await rUsdt.balanceOf(wallet);
-    $('balTxt').textContent=fmt(usdtBal,2)+' USDT';
-    const mi=await rMaster.getUserInfo(wallet); registered=mi.registered;
-  }catch(e){console.error(e);}
-  await loadPositions();
+    const [bal,mi]=await Promise.all([rUsdt.balanceOf(wallet),rMaster.getUserInfo(wallet).catch(()=>null)]);
+    usdtBal=bal; $('balTxt').textContent=fmt(usdtBal,2)+' USDT';
+    if(mi)registered=mi.registered;
+  }catch(e){
+    console.error(e);
+    if(tries<RPCS.length-1){rpcI++;initRead();return loadUser(tries+1);}
+    $('balTxt').textContent='Gagal dimuat';
+  }
+  loadPositions();
 }
 
 let _pv=0;
