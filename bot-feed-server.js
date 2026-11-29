@@ -153,7 +153,9 @@ const PC_PROGRAMS = [
         if (a === true) return true;
       }
       return false;
-    } }
+    } },
+  { name: "Staking Parama", ca: "0x8f415dE5Be0E197009Fc579a6411A69773ec3943", abi: ["function hasActiveStake(address u) view returns (bool)"],
+    check: async (c, addr) => (await c.hasActiveStake(addr)) === true }
 ];
 
 function pcLoadCache() {
