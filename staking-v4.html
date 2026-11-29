@@ -103,6 +103,29 @@ input[type=number]:focus,select:focus{border-color:var(--blue);}
 .card h4{font-size:12px;font-weight:800;margin-bottom:6px;letter-spacing:.3px;}
 .btn.gap{margin-top:10px;}
 .on-t{color:var(--green);font-weight:800;}.off-t{color:var(--red);font-weight:800;}
+
+/* form stake (ikut gaya Welcome) */
+.form-card{background:#fff;border:.5px solid var(--border);border-radius:16px;padding:14px;margin-bottom:12px;}
+.bal-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;}
+.bal-lbl{font-size:10px;color:var(--muted);}
+.bal-val{font-size:12px;font-weight:800;}
+.input-row{display:flex;gap:8px;margin-bottom:6px;}
+.input-wrap{flex:1;position:relative;}
+.input-wrap input{width:100%;padding:12px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:10px;color:var(--navy);font-family:inherit;font-size:12px;font-weight:600;outline:none;}
+.input-wrap input:focus{border-color:var(--navy);}
+.input-wrap input::placeholder{color:#9ca3af;}
+.input-suffix{position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:10px;font-weight:700;color:var(--muted);pointer-events:none;}
+.btn-max{padding:12px 14px;background:#f3f4f6;border:1px solid var(--border);color:var(--navy);border-radius:10px;font-family:inherit;font-size:10px;font-weight:700;cursor:pointer;white-space:nowrap;}
+.input-hint{font-size:10px;color:var(--muted);margin-bottom:10px;}
+.stake-preview{background:var(--bg2);border:.5px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;}
+.sp-lbl{font-size:10px;color:var(--muted);}
+.sp-val{font-size:12px;font-weight:800;margin-top:2px;}
+.sp-more{font-size:10px;color:var(--muted);line-height:1.7;margin-bottom:10px;}
+.sp-more b{color:var(--navy);font-weight:700;}
+.btn-stake{width:100%;padding:14px;background:var(--blue);color:#fff;border:none;border-radius:10px;font-family:inherit;font-size:12px;font-weight:800;cursor:pointer;}
+.btn-stake:disabled{opacity:.5;cursor:not-allowed;}
+.status-msg{text-align:center;font-size:10px;margin-top:8px;color:var(--muted);line-height:1.6;}
+.status-msg.err{color:var(--red);}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/5.7.2/ethers.umd.min.js"></script>
 </head>
@@ -130,14 +153,25 @@ input[type=number]:focus,select:focus{border-color:var(--blue);}
   <div class="sec">PILIH PROGRAM STAKING</div>
   <div class="tiers" id="tiers"></div>
 
-  <div class="card" id="stakeBox">
-    <div class="row"><span class="lbl">JUMLAH STAKE</span><span class="lbl" id="balTxt">Saldo: — USDT</span></div>
-    <input type="number" id="amt" style="font-size:20px" inputmode="decimal" placeholder="0" oninput="preview()">
-    <div class="chips" id="quick"></div>
-    <div class="prev" id="prev">Pilih program dan masukkan jumlah stake.</div>
-    <div class="note">Biaya platform 8% diperhitungkan dari reward secara bertahap selama masa program. Pokok dikembalikan dalam INDC sesuai jumlah yang tercatat. Nilai INDC mengikuti harga pasar.</div>
-    <div class="warn" id="warn"></div>
-    <button class="btn" id="stakeBtn" onclick="doStake()" style="margin-top:12px" disabled>KONFIRMASI STAKE</button>
+  <div class="sec">STAKE USDT</div>
+  <div class="form-card" id="stakeBox">
+    <div class="bal-row"><span class="bal-lbl">SALDO USDT WALLET</span><span class="bal-val" id="balTxt">— USDT</span></div>
+    <div class="input-row">
+      <div class="input-wrap"><input type="text" inputmode="decimal" id="amt" placeholder="Jumlah USDT" oninput="preview()"><span class="input-suffix">USDT</span></div>
+      <button class="btn-max" onclick="setMax()">MAX</button>
+    </div>
+    <div class="input-hint" id="hintTxt">Pilih program untuk melihat batas jumlah.</div>
+
+    <div class="stake-preview">
+      <div><div class="sp-lbl">KAMU DAPAT STAKE</div><div class="sp-val" id="pvIndc">0 INDC</div></div>
+      <div style="text-align:right"><div class="sp-lbl">REWARD/HARI</div><div class="sp-val" id="pvDay">0 INDC</div></div>
+    </div>
+    <div class="sp-more" id="pvMore">Masukkan jumlah untuk melihat rincian.</div>
+
+    <div class="sp-more">Proses: Approve USDT, lalu stake otomatis. Biaya platform 8% diperhitungkan dari reward secara bertahap selama masa program. Pokok dikembalikan dalam INDC sesuai jumlah yang tercatat. Nilai INDC mengikuti harga pasar.</div>
+
+    <button class="btn-stake" id="stakeBtn" onclick="doStake()" disabled>APPROVE &amp; STAKE</button>
+    <div class="status-msg" id="warn">Pilih program dan masukkan jumlah stake.</div>
   </div>
 
   <div class="sec">POSISI STAKING SAYA</div>
@@ -245,7 +279,7 @@ input[type=number]:focus,select:focus{border-color:var(--blue);}
 const SC={STAKE:'0x8f415dE5Be0E197009Fc579a6411A69773ec3943',SALDO:'0x18CCF37463Dfe48c1CdeDd2FDE2f7a71DD1F4582',
   USDT:'0x55d398326f99059fF775485246999027B3197955',INDC:'0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41',
   ROUTER:'0x10ED43C718714eb63d5aA57B78B54704E256024E'};
-const RPC='https://bsc-dataseed1.binance.org/';
+const RPCS=['https://bsc-dataseed1.binance.org/','https://bsc-dataseed.bnbchain.org/','https://bsc-dataseed2.defibit.io/','https://bsc-rpc.publicnode.com','https://rpc.ankr.com/bsc'];let rpcI=0;
 const SLIP=300; // 3% toleransi harga saat stake
 const ST_TUPLE='tuple(address user,uint8 tier,uint64 start,uint64 lockEnd,uint64 lastAccrual,uint256 usdt,uint256 X,uint256 bought,uint256 pendingNet,uint256 reservedLeft,uint256 cicilanDone,bool principalPaid,bool closedEmergency,bool emergencyReq,bool emergencyOk,bool noFee)';
 const ABI=[
@@ -280,8 +314,9 @@ const RT=['function getAmountsOut(uint256,address[]) view returns (uint256[])'];
 const MASTER='0xde257f4C4fe50A650E7D7771ebe43a842CBE35D9';
 const MASTER_ABI=['function getUserInfo(address) view returns (bool registered,address upline)'];
 
-const rp=new ethers.providers.StaticJsonRpcProvider(RPC,{chainId:56,name:'bnb'});
-const rStake=new ethers.Contract(SC.STAKE,ABI,rp), rUsdt=new ethers.Contract(SC.USDT,ERC,rp), rRouter=new ethers.Contract(SC.ROUTER,RT,rp), rMaster=new ethers.Contract(MASTER,MASTER_ABI,rp);
+let rp,rStake,rUsdt,rRouter,rMaster;
+function initRead(){rp=new ethers.providers.StaticJsonRpcProvider({url:RPCS[rpcI%RPCS.length],timeout:12000},{chainId:56,name:'bnb'});rStake=new ethers.Contract(SC.STAKE,ABI,rp);rUsdt=new ethers.Contract(SC.USDT,ERC,rp);rRouter=new ethers.Contract(SC.ROUTER,RT,rp);rMaster=new ethers.Contract(MASTER,MASTER_ABI,rp);}
+initRead();
 let chainNow=0,chainAt=0,signer=null,wallet=null,tiers=[],selTier=0,quote=null,tokensPerUsd=null,freePool=ethers.constants.Zero,emerg=false,paused=false,registered=true,usdtBal=ethers.constants.Zero;
 const $=id=>document.getElementById(id);
 const BN=ethers.BigNumber;
@@ -306,7 +341,7 @@ async function connectWallet(){
 }
 const wS=()=>new ethers.Contract(SC.STAKE,ABI,signer);
 
-async function loadPublic(){
+async function loadPublic(tries=0){
   try{
     const n=(await rStake.tierCount()).toNumber(); tiers=[];
     for(let i=0;i<n;i++){const t=await rStake.tiers(i);tiers.push({i,rate:t.rateBps,days:t.lockDays,active:t.active,min:t.minUsdt,max:t.maxUsdt,quota:t.quotaUsdt,staked:t.stakedUsdt});}
@@ -314,7 +349,7 @@ async function loadPublic(){
     freePool=await rStake.freePool(); paused=await rStake.depositPaused(); emerg=await rStake.emergencyMode();
     $('priceTxt').textContent='$'+(1/parseFloat(ethers.utils.formatUnits(tokensPerUsd,18))).toFixed(4);
     $('poolTxt').textContent=fmt(freePool,0)+' INDC';
-  }catch(e){console.error(e);$('priceTxt').textContent='—';}
+  }catch(e){console.error(e);if(tries<RPCS.length-1){rpcI++;initRead();return loadPublic(tries+1);}$('priceTxt').textContent='—';toast('Gagal memuat data kontrak. Muat ulang halaman.');}
   drawTiers();
 }
 function drawTiers(){
@@ -326,15 +361,16 @@ function drawTiers(){
   h+='<div class="tier soon"><div class="t-kind">STAKE INDC</div><div class="t-dur">Stake langsung</div><div class="t-rate">Segera</div><div class="chip">COMING SOON</div></div>';
   $('tiers').innerHTML=h;
   const t=tiers[selTier];
-  if(t){$('quick').innerHTML=[10,20,30,50].filter(v=>ethers.utils.parseUnits(String(v),18).gte(t.min)&&ethers.utils.parseUnits(String(v),18).lte(t.max)).map(v=>'<div class="qa" onclick="setAmt('+v+')">$'+v+'</div>').join('');}
+  if(t){$('hintTxt').innerHTML='Min: $'+fmt(t.min,0)+' USDT &nbsp;·&nbsp; Max: $'+fmt(t.max,0)+' USDT &nbsp;·&nbsp; Program '+durLabel(t.days);$('amt').placeholder='Jumlah USDT (Min $'+fmt(t.min,0)+')';}
 }
 function pickTier(i){const t=tiers[i];if(!t||!t.active||paused)return;selTier=i;drawTiers();preview();}
 function setAmt(v){$('amt').value=v;preview();}
+function setMax(){const t=tiers[selTier];if(!t)return;let m=wallet?usdtBal:t.max;if(m.gt(t.max))m=t.max;$('amt').value=ethers.utils.formatUnits(m,18).replace(/\.0$/,'');preview();}
 
 async function loadUser(){
   try{
     usdtBal=await rUsdt.balanceOf(wallet);
-    $('balTxt').textContent='Saldo: '+fmt(usdtBal,2)+' USDT';
+    $('balTxt').textContent=fmt(usdtBal,2)+' USDT';
     const mi=await rMaster.getUserInfo(wallet); registered=mi.registered;
   }catch(e){console.error(e);}
   await loadPositions();
@@ -342,12 +378,15 @@ async function loadUser(){
 
 let _pv=0;
 async function preview(){
-  const my=++_pv, box=$('prev'), btn=$('stakeBtn'), warn=$('warn');
-  btn.disabled=true; warn.textContent='';
-  const t=tiers[selTier]; const v=parseFloat($('amt').value);
-  if(!t||!v||v<=0){box.textContent='Pilih program dan isi jumlah.';return;}
-  const a=ethers.utils.parseUnits(String(v),18);
-  if(a.lt(t.min)||a.gt(t.max)){box.textContent='';warn.textContent='Jumlah harus antara $'+fmt(t.min,0)+' dan $'+fmt(t.max,0)+' untuk program ini.';return;}
+  const my=++_pv, btn=$('stakeBtn'), warn=$('warn');
+  const clear=m=>{$('pvIndc').textContent='0 INDC';$('pvDay').textContent='0 INDC';$('pvMore').textContent=m||'Masukkan jumlah untuk melihat rincian.';};
+  const say=(m,e)=>{warn.textContent=m;warn.className='status-msg'+(e?' err':'');};
+  btn.disabled=true; btn.textContent=wallet?'APPROVE & STAKE':'HUBUNGKAN WALLET'; quote=null;
+  if(!wallet){btn.disabled=false;}
+  const t=tiers[selTier]; const raw=($('amt').value||'').replace(',','.'); const v=parseFloat(raw);
+  if(!t||!v||v<=0){clear();say(wallet?'Pilih program dan masukkan jumlah stake.':'Hubungkan wallet untuk mulai.');return;}
+  let a; try{a=ethers.utils.parseUnits(raw,18);}catch(e){clear();say('Jumlah tidak valid.',true);return;}
+  if(a.lt(t.min)||a.gt(t.max)){clear();say('Jumlah harus antara $'+fmt(t.min,0)+' dan $'+fmt(t.max,0)+' untuk program ini.',true);return;}
   try{
     const buy=a.mul(9200).div(10000);
     const out=(await rRouter.getAmountsOut(buy,[SC.USDT,SC.INDC]))[1];
@@ -356,15 +395,16 @@ async function preview(){
     const total=X.mul(t.rate).mul(t.days).div(10000);
     const perDay=X.mul(t.rate).div(10000);
     quote={a,out,X,total};
-    const row=(l,v,c)=>'<div class="kv'+(c||'')+'"><span>'+l+'</span><b>'+v+'</b></div>';
-    box.innerHTML=row('Nilai stake','$'+v.toLocaleString('en-US'))+row('Pokok tercatat',fmt(X,2)+' INDC')+row('Reward harian','±'+fmt(perDay,2)+' INDC')+row('Total reward '+durLabel(t.days),'±'+fmt(total,2)+' INDC',' tot');
+    $('pvIndc').textContent=fmt(X,2)+' INDC'; $('pvDay').textContent='±'+fmt(perDay,2)+' INDC';
+    $('pvMore').innerHTML='Total reward '+durLabel(t.days)+': <b>±'+fmt(total,2)+' INDC</b> &nbsp;·&nbsp; Pokok kembali: <b>'+fmt(X,2)+' INDC</b>';
+    say(wallet?'Siap. Tekan tombol untuk melanjutkan.':'Hubungkan wallet untuk mulai.');
     if(wallet){
-      if(!registered){warn.textContent='Wallet belum terdaftar. Daftar terlebih dahulu melalui halaman Referral.';return;}
-      if(a.gt(usdtBal)){warn.textContent='Saldo USDT tidak mencukupi.';return;}
-      if(freePool.lt(total.add(out))){warn.textContent='Kuota pool reward sedang penuh. Silakan coba kembali nanti.';return;}
+      if(!registered){say('Wallet belum terdaftar. Daftar terlebih dahulu melalui halaman Referral.',true);return;}
+      if(a.gt(usdtBal)){say('Saldo USDT tidak mencukupi.',true);return;}
+      if(freePool.lt(total.add(out))){say('Kuota pool reward sedang penuh. Silakan coba kembali nanti.',true);return;}
       btn.disabled=false;
-    } else {btn.textContent='HUBUNGKAN WALLET';btn.disabled=false;}
-  }catch(e){console.error(e);box.textContent='Harga belum dapat dimuat. Silakan coba kembali.';}
+    } else {btn.disabled=false;}
+  }catch(e){console.error(e);clear('Harga belum dapat dimuat.');say('Harga belum dapat dimuat. Silakan coba kembali.',true);}
 }
 
 async function doStake(){
@@ -380,7 +420,7 @@ async function doStake(){
     const tx=await wS().stake(selTier,quote.a,minOut);
     await tx.wait(); toast('Stake berhasil dibuat'); $('amt').value='';
   }catch(e){err(e);}
-  btn.textContent='KONFIRMASI STAKE';
+  btn.textContent='APPROVE & STAKE';
   await loadPublic(); await loadUser(); preview();
 }
 
