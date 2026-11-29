@@ -1,0 +1,320 @@
+// ═══════════════════════════════════════════════════════════════
+//  KEEPER JALUR PEMBUKA — fase 1 (DRAF, belum diuji di mainnet)
+//  Jalankan di VPS:  KEEPER_PK=0x... node keeper-jalur.js
+//  (private key HANYA lewat environment variable, jangan ditulis di file)
+//  ethers v5.   Cek:  node -e "console.log(require('ethers').version)"
+//
+//  Fase 1 mengerjakan: setHarga harian, jalur 5/10/11 (tukar),
+//  jalur 1 (stake tim), jalur 3 (stake sendiri + tenor harian), jalur 6 (beli di pasar).
+//  Belum: jalur 2 (harga naik), 4 (PPOB), 8 (Flex), 9 (Bazar) -> fase 2.
+// ═══════════════════════════════════════════════════════════════
+const fs = require('fs');
+const { ethers } = require('ethers');
+
+const RPCS = ['https://bsc-dataseed1.binance.org', 'https://bsc-dataseed.bnbchain.org', 'https://bsc-dataseed1.defibit.io', 'https://bsc-rpc.publicnode.com'];
+const JALUR = '0x293ae0d56583D2acd7dca4a62c0DF84923c259d6';
+const STAKING = '0x8f415dE5Be0E197009Fc579a6411A69773ec3943';
+const REFERRAL = '0xde257f4C4fe50A650E7D7771ebe43a842CBE35D9';
+const PAIR = '0x4dC1211BD4b2C72adE9328Fc3E2459C7be0784b1';
+const NEW = '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41';
+const STATE_FILE = process.env.STATE_FILE || './keeper-state.json';
+const CHUNK = 2000;          // blok per getLogs
+const LOOP_MS = 60 * 1000;   // siklus tiap 1 menit
+
+const ABI_JALUR = [
+  'function kredit(address user,uint8 jalur,uint256 jumlah,bytes32 ref)',
+  'function proses(uint8 jalur,address[] users,uint256[] tokenLama,uint256 tokenLamaPerBaru)',
+  'function setHarga(uint256 usdtPerIndc)',
+  'function setMaxHarian(uint8 jalur,uint256 v)',
+  'function hak(address) view returns (uint256)',
+  'function hargaRef() view returns (uint256)',
+  'function aktif(uint256) view returns (bool)',
+  'function param(uint8,bytes32) view returns (uint256)',
+  'function antri(uint8,address) view returns (uint256)',
+  'function terakhirTukar(uint8,address) view returns (uint256)',
+  'function jedaHari(uint256) view returns (uint256)',
+  'function maxSlot(uint256) view returns (uint256)',
+  'function maxPerOrang(uint256) view returns (uint256)',
+  'function rasioMin(uint256) view returns (uint256)',
+  'function rasioTetap(uint256) view returns (uint256)',
+  'event Antre(address indexed user,uint8 indexed jalur,uint256 tokenLama)'
+];
+const ABI_STAKING = [
+  'event Staked(address indexed user,uint256 indexed id,uint256 usdt,uint256 X)',
+  'function getStake(uint256) view returns (tuple(address user,uint8 tier,uint64 start,uint64 lockEnd,uint64 lastAccrual,uint256 usdt,uint256 X,uint256 bought,uint256 pendingNet,uint256 reservedLeft,uint256 cicilanDone,bool principalPaid,bool closedEmergency,bool emergencyReq,bool emergencyOk,bool noFee))',
+  'function tiers(uint256) view returns (uint32 rateBps,uint32 lockDays,bool active,uint256 minUsdt,uint256 maxUsdt,uint256 quotaUsdt,uint256 stakedUsdt)'
+];
+const ABI_REF = ['function getUserInfo(address) view returns (bool registered,address upline)'];
+const ABI_PAIR = [
+  'event Swap(address indexed sender,uint256 amount0In,uint256 amount1In,uint256 amount0Out,uint256 amount1Out,address indexed to)',
+  'function getReserves() view returns (uint112,uint112,uint32)',
+  'function token0() view returns (address)'
+];
+const ABI_ERC20 = ['function balanceOf(address) view returns (uint256)'];
+
+const E18 = ethers.BigNumber.from(10).pow(18);
+const BPS = ethers.BigNumber.from(10000);
+const b = (x) => ethers.BigNumber.from(x);
+const key = (s) => ethers.utils.formatBytes32String(s);
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+const wibDay = (ts) => Math.floor((ts + 7 * 3600) / 86400);
+
+if (!process.env.KEEPER_PK) { console.error('KEEPER_PK belum diisi'); process.exit(1); }
+const provider = new ethers.providers.StaticJsonRpcProvider(RPCS[0], 56);
+const wallet = new ethers.Wallet(process.env.KEEPER_PK, provider);
+const jalur = new ethers.Contract(JALUR, ABI_JALUR, wallet);
+const staking = new ethers.Contract(STAKING, ABI_STAKING, provider);
+const referral = new ethers.Contract(REFERRAL, ABI_REF, provider);
+const pair = new ethers.Contract(PAIR, ABI_PAIR, provider);
+const indc = new ethers.Contract(NEW, ABI_ERC20, provider);
+
+// ---------- state ----------
+let S = { lastStake: 0, lastPair: 0, lastAntre: 0, stakes: {}, pending6: [], antre: {}, samples: [], lastDaily: 0, lastTenor: 0 };
+function load() { try { S = Object.assign(S, JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))); } catch (e) {} }
+function save() { fs.writeFileSync(STATE_FILE, JSON.stringify(S)); }
+
+async function logsChunked(contract, filter, from, to) {
+  const out = [];
+  for (let f = from; f <= to; f += CHUNK) out.push(...await contract.queryFilter(filter, f, Math.min(f + CHUNK - 1, to)));
+  return out;
+}
+async function send(tx) { const r = await tx; await r.wait(); return r; }
+
+// ---------- harga ----------
+async function spot() {
+  const [r0, r1] = await pair.getReserves();
+  const t0 = await pair.token0();
+  const [indcSide, usdtSide] = t0.toLowerCase() === NEW.toLowerCase() ? [r0, r1] : [r1, r0];
+  return { price: usdtSide.mul(E18).div(indcSide), usdtSide, indcSide };   // USDT per 1 INDC (1e18)
+}
+async function sampleHarga() {
+  const { price } = await spot();
+  S.samples.push([Math.floor(Date.now() / 1000), price.toString()]);
+  const cutoff = Date.now() / 1000 - 86400;
+  S.samples = S.samples.filter((x) => x[0] >= cutoff);
+}
+function twap() {
+  if (!S.samples.length) return null;
+  let sum = b(0); S.samples.forEach((x) => { sum = sum.add(x[1]); });
+  return sum.div(S.samples.length);
+}
+async function pushHarga() {
+  const p = twap(); if (!p) return;
+  await send(jalur.setHarga(p));
+  log('setHarga', ethers.utils.formatUnits(p, 18));
+}
+const usdtToIndc = (usdt, price) => usdt.mul(E18).div(price);
+
+// ---------- jalur 1 & 3: baca event stake ----------
+async function scanStakes(head) {
+  if (!S.lastStake) S.lastStake = head - 5;
+  if (S.lastStake >= head) return;
+  const evs = await logsChunked(staking, staking.filters.Staked(), S.lastStake + 1, head);
+  const price = await jalur.hargaRef();
+  for (const ev of evs) {
+    const { user, id, usdt } = ev.args;
+    const blk = await ev.getBlock();
+    // simpan untuk tenor harian
+    let tenor = 'tenor3', lockEnd = blk.timestamp + 90 * 86400;
+    try {
+      const st = await staking.getStake(id); const t = await staking.tiers(st.tier);
+      tenor = t.lockDays <= 90 ? 'tenor3' : t.lockDays <= 180 ? 'tenor6' : 'tenor12';
+      lockEnd = st.lockEnd.toNumber();
+    } catch (e) { log('getStake gagal', id.toString(), e.message); }
+    S.stakes[id.toString()] = { user, usdt: usdt.toString(), start: blk.timestamp, tenor, lockEnd };
+    if (price.isZero()) { log('hargaRef kosong, lewati kredit stake', id.toString()); continue; }
+    try {
+      // jalur 3: stake sendiri
+      if (await jalur.aktif(3)) {
+        const pct = await jalur.param(3, key('persen'));
+        const amt = usdtToIndc(usdt.mul(pct).div(BPS), price);
+        await send(jalur.kredit(user, 3, amt, ethers.utils.id('J3:' + id.toString())));
+        log('J3', user, ethers.utils.formatUnits(amt, 18));
+      }
+      // jalur 1: stake tim — 10% dibagi rata ke upline yang ikut (hak > 0), maks 10
+      if (await jalur.aktif(1)) {
+        const pct = await jalur.param(1, key('persen'));
+        const maks = (await jalur.param(1, key('maksUpline'))).toNumber() || 10;
+        let cur = user; const ikut = [];
+        for (let lvl = 0; lvl < maks; lvl++) {
+          const info = await referral.getUserInfo(cur);
+          const up = info.upline;
+          if (!up || up === ethers.constants.AddressZero) break;
+          if ((await jalur.hak(up)).gt(0)) ikut.push(up);
+          cur = up;
+        }
+        if (ikut.length) {
+          const total = usdtToIndc(usdt.mul(pct).div(BPS), price);
+          const each = total.div(ikut.length);
+          for (const up of ikut) {
+            await send(jalur.kredit(up, 1, each, ethers.utils.id('J1:' + id.toString() + ':' + up)));
+            log('J1', up, ethers.utils.formatUnits(each, 18));
+          }
+        }
+      }
+    } catch (e) { log('gagal kredit stake', id.toString(), e.reason || e.message); }
+  }
+  S.lastStake = head;
+}
+
+// tenor harian jalur 3 (bps per hari dari modal, selama masa kunci)
+async function tenorHarian(today) {
+  if (S.lastTenor === today) return;
+  const price = await jalur.hargaRef();
+  if (price.isZero() || !(await jalur.aktif(3))) return;
+  const now = Math.floor(Date.now() / 1000);
+  for (const [id, st] of Object.entries(S.stakes)) {
+    if (now > st.lockEnd) continue;                                   // masa kunci habis
+    try { const cur = await staking.getStake(id); if (cur.principalPaid || cur.closedEmergency) continue; } catch (e) {}
+    const bps = await jalur.param(3, key(st.tenor || 'tenor3'));      // bps per hari dari modal
+    if (bps.isZero()) continue;
+    const amt = usdtToIndc(b(st.usdt).mul(bps).div(BPS), price);
+    try { await send(jalur.kredit(st.user, 3, amt, ethers.utils.id('J3T:' + id + ':' + today))); } catch (e) { log('tenor gagal', id, e.reason || e.message); }
+  }
+  S.lastTenor = today;
+}
+
+// ---------- jalur 6: beli di PancakeSwap, tahan 3 hari ----------
+async function scanPair(head) {
+  if (!S.lastPair) S.lastPair = head - 5;
+  if (S.lastPair >= head) return;
+  const t0 = (await pair.token0()).toLowerCase() === NEW.toLowerCase();
+  const evs = await logsChunked(pair, pair.filters.Swap(), S.lastPair + 1, head);
+  for (const ev of evs) {
+    const a = ev.args;
+    const out = t0 ? a.amount0Out : a.amount1Out;             // INDC keluar dari pool = pembelian
+    if (out.isZero()) continue;
+    const to = a.to;
+    if ((await jalur.hak(to)).isZero()) continue;
+    const blk = await ev.getBlock();
+    S.pending6.push({ user: to, amount: out.toString(), ts: blk.timestamp, ref: ev.transactionHash + ':' + ev.logIndex });
+  }
+  S.lastPair = head;
+}
+async function cairkan6() {
+  if (!(await jalur.aktif(6))) return;
+  const hari = (await jalur.param(6, key('hari'))).toNumber() || 3;
+  const pct = await jalur.param(6, key('persen'));
+  const now = Math.floor(Date.now() / 1000);
+  const sisa = [];
+  for (const p of S.pending6) {
+    if (now < p.ts + hari * 86400) { sisa.push(p); continue; }
+    const saldo = await indc.balanceOf(p.user);
+    const layak = saldo.lt(p.amount) ? saldo : b(p.amount);      // yang masih ditahan
+    const bonus = layak.mul(pct).div(BPS);
+    if (bonus.gt(0)) {
+      try { await send(jalur.kredit(p.user, 6, bonus, ethers.utils.id('J6:' + p.ref))); log('J6', p.user, ethers.utils.formatUnits(bonus, 18)); }
+      catch (e) { log('J6 gagal', p.ref, e.reason || e.message); sisa.push(p); }
+    }
+  }
+  S.pending6 = sisa;
+}
+
+// ---------- jalur tukar 5 / 10 / 11 (harian 00:00 WIB) ----------
+async function scanAntre(head) {
+  if (!S.lastAntre) S.lastAntre = head - 5;
+  if (S.lastAntre >= head) return;
+  const evs = await logsChunked(jalur, jalur.filters.Antre(), S.lastAntre + 1, head);
+  for (const ev of evs) {
+    const j = ev.args.jalur; const u = ev.args.user;
+    S.antre[j] = S.antre[j] || {};
+    if (!S.antre[j][u]) S.antre[j][u] = ev.blockNumber * 1000 + ev.logIndex;   // urutan antre pertama
+  }
+  S.lastAntre = head;
+}
+async function prosesTukar(j, price, poolUsdt) {
+  if (!(await jalur.aktif(j))) return;
+  const jangkar = await jalur.param(j, key('jangkar'));            // nilai token lama (USD, 1e18). Mis. 0,02 = 2e16
+  const defJangkar = { 5: b('20000000000000000'), 10: b('33333333333333333'), 11: E18 };
+  const nilaiLama = jangkar.isZero() ? defJangkar[j] : jangkar;
+  let rasio = j === 11 ? b(1e9) : price.mul(1e9).div(nilaiLama);   // token lama (1e9) per 1 INDC baru
+  const tetap = await jalur.rasioTetap(j); if (tetap.gt(0)) rasio = tetap;
+  const min = await jalur.rasioMin(j); if (min.gt(0) && rasio.lt(min)) rasio = min;
+
+  const jeda = (await jalur.jedaHari(j)).toNumber() * 86400;
+  const slot = (await jalur.maxSlot(j)).toNumber();
+  const cap = await jalur.maxPerOrang(j);
+  const now = Math.floor(Date.now() / 1000);
+
+  // kandidat: sudah antre, masih punya saldo antre, lewat jeda
+  const kand = [];
+  const urut = Object.entries(S.antre[j] || {}).sort((x, y) => x[1] - y[1]);
+  for (const [u] of urut) {
+    const a = await jalur.antri(j, u); if (a.isZero()) continue;
+    const last = (await jalur.terakhirTukar(j, u)).toNumber();
+    if (jeda && last && now < last + jeda) continue;
+    let minta = a.mul(E18).div(rasio);                              // INDC baru yang diminta
+    if (cap.gt(0) && minta.gt(cap)) minta = cap;
+    kand.push({ u, minta });
+    if (slot && kand.length >= slot) break;
+  }
+  if (!kand.length) return;
+
+  // kuota harian: jalur 5 = persenPool % dari USDT di pool (dalam INDC); jalur lain = tanpa kuota total
+  let kuota = null;
+  if (j === 5) { const pp = await jalur.param(5, key('persenPool')); kuota = usdtToIndc(poolUsdt.mul(pp).div(BPS), price); await send(jalur.setMaxHarian(5, kuota)); }
+
+  // bagi rata dengan batas permintaan (water-filling)
+  let sisaKuota = kuota; let sisaKand = kand.slice();
+  kand.forEach((k) => (k.dapat = b(0)));
+  if (kuota) {
+    while (sisaKand.length && sisaKuota.gt(0)) {
+      const share = sisaKuota.div(sisaKand.length);
+      if (share.isZero()) break;
+      let terpakai = b(0); const lanjut = [];
+      for (const k of sisaKand) {
+        const butuh = k.minta.sub(k.dapat);
+        const ambil = butuh.lt(share) ? butuh : share;
+        k.dapat = k.dapat.add(ambil); terpakai = terpakai.add(ambil);
+        if (k.dapat.lt(k.minta)) lanjut.push(k);
+      }
+      sisaKuota = sisaKuota.sub(terpakai); sisaKand = lanjut;
+      if (terpakai.isZero()) break;
+    }
+  } else kand.forEach((k) => (k.dapat = k.minta));
+
+  const users = []; const pakai = [];
+  for (const k of kand) {
+    if (k.dapat.isZero()) continue;
+    users.push(k.u); pakai.push(k.dapat.mul(rasio).div(E18));
+  }
+  if (!users.length) return;
+  try { await send(jalur.proses(j, users, pakai, rasio)); log('proses jalur', j, users.length, 'akun, rasio', rasio.toString()); }
+  catch (e) { log('proses gagal', j, e.reason || e.message); }
+}
+
+// ---------- harian ----------
+async function harian(today) {
+  if (S.lastDaily === today) return;
+  await pushHarga();
+  const { price, usdtSide } = await spot();
+  const p = (await jalur.hargaRef()); const pp = p.isZero() ? price : p;
+  for (const j of [5, 10, 11]) await prosesTukar(j, pp, usdtSide);
+  await tenorHarian(today);
+  S.lastDaily = today;
+  log('harian selesai', today);
+}
+
+async function siklus() {
+  const head = await provider.getBlockNumber();
+  await sampleHarga();
+  await scanStakes(head);
+  await scanPair(head);
+  await scanAntre(head);
+  await cairkan6();
+  const nowS = Math.floor(Date.now() / 1000);
+  const today = wibDay(nowS);
+  // jalankan setelah 00:02 WIB
+  const detikHariIni = (nowS + 7 * 3600) % 86400;
+  if (detikHariIni >= 120) await harian(today);
+  save();
+}
+
+(async () => {
+  load();
+  log('keeper jalan sebagai', wallet.address);
+  for (;;) {
+    try { await siklus(); } catch (e) { log('siklus error:', e.reason || e.message); }
+    await new Promise((r) => setTimeout(r, LOOP_MS));
+  }
+})();
