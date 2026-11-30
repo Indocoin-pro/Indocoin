@@ -482,6 +482,20 @@ function aktifkanDev() {
 }
 
 // =================== WALLET & MULAI ===================
+const RPC_CADANGAN = ['https://bsc-dataseed1.binance.org','https://bsc-dataseed.binance.org','https://bsc-dataseed1.defibit.io','https://bsc-rpc.publicnode.com'];
+async function bacaOwner() {
+  for (let i = 0; i < 2; i++) {
+    for (const u of RPC_CADANGAN) {
+      try {
+        const pv = new ethers.providers.StaticJsonRpcProvider(u, 56);
+        const o = await new ethers.Contract(JALUR_ADDR, ABI, pv).owner();
+        if (o) { provRead = pv; rc = new ethers.Contract(JALUR_ADDR, ABI, pv); return o; }
+      } catch (e) {}
+    }
+  }
+  try { return await wc.owner(); } catch (e) {}
+  return null;
+}
 async function connectWallet() {
   if (DEMO) return;
   if (!window.ethereum) { toast('Buka halaman ini di browser dApp wallet'); return; }
@@ -490,8 +504,10 @@ async function connectWallet() {
     try { await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x38' }] }); } catch (e) {}
     const p = new ethers.providers.Web3Provider(window.ethereum, 'any'); signer = p.getSigner(); me = await signer.getAddress();
     wc = new ethers.Contract(JALUR_ADDR, ABI, signer);
-    const own = await rc.owner(); isOwner = own.toLowerCase() === me.toLowerCase();
     document.getElementById('walletBtn').textContent = me.slice(0, 6) + '…' + me.slice(-4);
+    isOwner = false;
+    const own = await bacaOwner();
+    if (own) isOwner = own.toLowerCase() === me.toLowerCase();
     await mMuat(); aktifkanDev();
   } catch (e) { toast('Gagal terhubung: ' + pesan(e)); }
 }
