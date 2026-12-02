@@ -82,6 +82,15 @@ async function logsChunked(contract, filter, from, to) {
   for (let f = from; f <= to; f += CHUNK) out.push(...await contract.queryFilter(filter, f, Math.min(f + CHUNK - 1, to)));
   return out;
 }
+// tulis nama fungsi kontrak + alasan penolakan, supaya jelas transaksi mana yang gagal
+function detail(e) {
+  try {
+    let n = '';
+    if (e.transaction && e.transaction.data) { try { n = '[' + jalur.interface.parseTransaction({ data: e.transaction.data }).name + '] '; } catch (_) {} }
+    const r = (e.error && (e.error.reason || e.error.message)) || e.reason || e.message;
+    return n + (e.code || '') + ' ' + r;
+  } catch (_) { return e.reason || e.message; }
+}
 async function send(tx) { const r = await tx; await r.wait(); return r; }
 
 // ---------- harga ----------
@@ -292,7 +301,7 @@ async function prosesTukar(j, price, poolUsdt) {
 // ---------- harian ----------
 async function harian(today) {
   if (S.lastDaily === today) return;
-  await pushHarga();
+  try { await pushHarga(); } catch (e) { log('setHarga gagal:', detail(e)); throw e; }
   const { price, usdtSide } = await spot();
   const p = (await jalur.hargaRef()); const pp = p.isZero() ? price : p;
   for (const j of [5, 10, 11]) await prosesTukar(j, pp, usdtSide);
@@ -320,7 +329,7 @@ async function siklus() {
   load();
   log('keeper jalan sebagai', wallet.address);
   for (;;) {
-    try { await siklus(); } catch (e) { log('siklus error:', e.code || '', e.reason || e.message); }
+    try { await siklus(); } catch (e) { log('siklus error:', detail(e)); }
     await new Promise((r) => setTimeout(r, LOOP_MS));
   }
 })();
