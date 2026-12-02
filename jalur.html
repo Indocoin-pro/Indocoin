@@ -67,6 +67,11 @@ input:focus{border-color:var(--blue);}
 .jc .hd{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;}
 .jc .nm{font-size:13px;font-weight:800;}
 .jc .nm small{display:block;font-size:9px;color:var(--muted);font-weight:600;margin-bottom:2px;letter-spacing:.4px;}
+.hdr{display:flex;align-items:center;gap:6px;flex-shrink:0;}
+.ik{border:none;border-radius:20px;font-family:inherit;font-size:9px;font-weight:800;padding:5px 11px;cursor:pointer;white-space:nowrap;}
+.ik.on{background:rgba(22,163,74,.12);color:var(--green);}
+.ik.off{background:#eef1f5;color:#64748b;}
+.ikinfo{display:block;font-size:10px;font-weight:600;color:var(--muted);margin-top:3px;letter-spacing:0;}
 .bdg{font-size:9px;font-weight:800;padding:4px 10px;border-radius:20px;white-space:nowrap;}
 .bdg.h{background:rgba(22,163,74,.1);color:var(--green);} .bdg.m{background:#f1f5f9;color:var(--muted);}
 .jc .ds{font-size:11px;line-height:1.7;color:#334155;margin-top:8px;}
@@ -144,6 +149,9 @@ input:focus{border-color:var(--blue);}
 const DEV_HTML = "<div class=\"card\">\n    <h3>Ringkasan</h3>\n    <div class=\"sub\">Kontrak <span id=\"addrShort\"></span></div>\n    <div class=\"grid\" id=\"stats\"></div>\n  </div>\n\n  <div class=\"card\">\n    <h3>Pot INDC baru</h3>\n    <div class=\"sub\">Pot adalah sumber semua pembayaran. Hanya bagian yang belum menjadi hak member yang bisa ditarik.</div>\n    <label>Isi pot (INDC baru)</label>\n    <input id=\"isiJml\" type=\"number\" inputmode=\"decimal\" placeholder=\"mis. 200000\">\n    <button class=\"btn\" onclick=\"isiPot()\">ISI POT</button>\n    <label>Tarik pot (INDC baru)</label>\n    <input id=\"tarikJml\" type=\"number\" inputmode=\"decimal\" placeholder=\"mis. 1000\">\n    <button class=\"btn red\" onclick=\"tarikPot()\">TARIK DARI POT</button>\n  </div>\n\n  <div class=\"card\">\n    <h3>Hidup / mati tiap jalur</h3>\n    <div class=\"sub\">Ketuk tombol untuk mengubah. Jalur yang mati tidak menerima kredit baru, hak yang sudah ada tetap aman.</div>\n    <div id=\"jalurList\"></div>\n  </div>\n\n  <div class=\"card\">\n    <h3>Persentase &amp; angka jalur</h3>\n    <div class=\"sub\">Isi angka baru lalu ketuk Simpan pada baris itu. Persen ditulis biasa (10 = 10%). Berlaku untuk kejadian berikutnya.</div>\n    <div id=\"paramList\"></div>\n  </div>\n\n  <div class=\"card\">\n    <h3>Batas harian tiap jalur</h3>\n    <div class=\"sub\">Total INDC baru maksimal per hari. Isi 0 untuk tanpa batas.</div>\n    <div id=\"harianList\"></div>\n  </div>\n\n  <div class=\"card\">\n    <h3>Jalur tukar (5, 10, 11)</h3>\n    <div class=\"sub\">Atur kuota orang, batas per orang, jeda ikut lagi, dan rasio token lama per 1 INDC baru (1 = sama banyak, 3 = tiga lama untuk satu baru).</div>\n    <div id=\"tukarList\"></div>\n  </div>\n\n  <div class=\"card\">\n    <h3>Pengaturan umum</h3>\n    <div id=\"umumList\"></div>\n  </div>\n\n  <div class=\"card\">\n    <h3>Parameter bebas</h3>\n    <div class=\"sub\">Untuk kunci parameter yang belum ada di daftar atas. Nilai ditulis angka mentah (tanpa konversi).</div>\n    <label>Nomor jalur</label><input id=\"pbJalur\" type=\"number\" placeholder=\"mis. 3\">\n    <label>Kunci</label><input id=\"pbKunci\" type=\"text\" placeholder=\"mis. tenor3\">\n    <label>Nilai mentah</label><input id=\"pbNilai\" type=\"text\" placeholder=\"mis. 3\">\n    <button class=\"btn alt\" onclick=\"paramBebas()\">SIMPAN PARAMETER</button>\n  </div>\n\n  <div class=\"card\">\n    <h3>Wallet keeper (pengisi)</h3>\n    <div class=\"sub\">Wallet yang boleh mengirim kredit dan harga acuan dari VPS.</div>\n    <label>Alamat wallet</label><input id=\"pgAddr\" type=\"text\" placeholder=\"0x...\">\n    <div class=\"grid\">\n      <button class=\"btn\" onclick=\"setPengisi(true)\">BERI IZIN</button>\n      <button class=\"btn red\" onclick=\"setPengisi(false)\">CABUT IZIN</button>\n    </div>\n    <button class=\"btn alt\" onclick=\"cekPengisi()\">CEK STATUS ALAMAT INI</button>\n    <div class=\"note\" id=\"pgInfo\"></div>\n  </div>\n\n  <div class=\"card\">\n    <h3>Pindah pemilik</h3>\n    <div class=\"sub\">Memindahkan semua kendali panel ke wallet lain. Salah alamat berarti kendali hilang selamanya.</div>\n    <label>Alamat pemilik baru</label><input id=\"ownAddr\" type=\"text\" placeholder=\"0x...\">\n    <button class=\"btn red\" onclick=\"pindahOwner()\">PINDAHKAN</button>\n  </div>";
 
 const JALUR_ADDR = '0x293ae0d56583D2acd7dca4a62c0DF84923c259d6';
+const IKUT_ADDR  = '0x9Cb26260B418D61bE68aa21a61721EB8c61093bD';
+const IKUT_JALUR = [1, 2, 3, 4, 6, 8, 9];
+const ABI_IKUT = ['function ikut(uint8,address) view returns (bool)','function urutan(uint8,address) view returns (uint256)','function totalIkut(uint8) view returns (uint256)','function ikutJalur(uint8)','function keluarJalur(uint8)'];
 const NEW_ADDR   = '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41';
 const RPC        = 'https://bsc-dataseed1.binance.org';
 const DEMO = location.search.includes('demo');
@@ -229,7 +237,7 @@ const PARAM = [
 const DEMO_PARAM = {'1persen':1000n,'1maksUpline':10n,'2persen':1000n,'2slot':100n,'3persen':300n,'3tenor3':3n,'3tenor6':5n,'3tenor12':8n,'4persen':2500n,'5persenPool':100n,'5jangkar':20000000000000000n,'6persen':500n,'6hari':3n,'8persen':500n,'8hari':30n,'9persen':1000n,'10jangkar':33333333333333333n};
 const key32 = (s) => ethers.utils.formatBytes32String(s);
 
-let provRead, rc, wc, signer, me = null, isOwner = false;
+let ri, wi, provRead, rc, wc, signer, me = null, isOwner = false;
 const state = { fields: [] };
 
 function demoVal(f) { return f.demo; }
@@ -360,7 +368,7 @@ ABI.push(
 const OLD_ADDR = '0xD772c96e1beFd2ea9C9a83182c71f4d32f306571';
 const PAIR_ADDR = '0x4dC1211BD4b2C72adE9328Fc3E2459C7be0784b1';
 const DEF = {'1persen':1000n,'1maksUpline':10n,'2persen':1000n,'2slot':100n,'3persen':300n,'3tenor3':3n,'3tenor6':5n,'3tenor12':8n,'4persen':2500n,'5persenPool':100n,'5jangkar':20000000000000000n,'6persen':500n,'6hari':3n,'8persen':500n,'8hari':30n,'9persen':1000n,'10jangkar':33333333333333333n};
-const M = { aktif: {}, p: {}, t: {}, lpBps: 1000n, lpKunci: 2592000n, rasioHak: 1000000000n, hak: 0n, klaim: 0n, old: 0n, antri: {}, lp: 0n, pos: [] };
+const M = { ikut: {}, urut: {}, tot: {}, aktif: {}, p: {}, t: {}, lpBps: 1000n, lpKunci: 2592000n, rasioHak: 1000000000n, hak: 0n, klaim: 0n, old: 0n, antri: {}, lp: 0n, pos: [] };
 const pv = (j, k) => (M.p[j + k] != null ? M.p[j + k] : DEF[j + k]);
 const pct = (bps, fr) => fmt(BigInt(bps), 2, fr == null ? 2 : fr) + '%';
 const usd = (v) => '$' + fmt(BigInt(v), 18, 4);
@@ -405,7 +413,16 @@ function mRender() {
       aksi = `<div class="ac"><div class="info">Saldo LP Anda: <b>${fmt(M.lp, 18, 4)}</b>. LP tidak bisa ditarik sebelum masa kunci selesai.</div>
         <div class="mini"><input id="lpJml" type="number" inputmode="decimal" placeholder="jumlah LP"><button class="g" onclick="mMaks('lpJml',true)">MAKS</button><button onclick="mSetorLP()">SETOR</button></div>${pos}</div>`;
     }
-    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}</div><span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
+    let infoIkut = '', pilIkut = '';
+    if (IKUT_JALUR.includes(j) && on) {
+      const tot = M.tot[j] || 0, sudahIkut = !!M.ikut[j], u = M.urut[j] || 0;
+      const slot = j === 2 ? Number(M.p['2slot'] || 100n) : 0;
+      infoIkut = `<div class="ikinfo">${tot} ikut` + (slot ? ` · slot ${Math.min(tot, slot)}/${slot}` : '') + (me && sudahIkut ? ` · Anda ke-${u}${slot && u > slot ? ' (di luar slot)' : ''}` : '') + `</div>`;
+      if (me) pilIkut = sudahIkut
+        ? `<button class="ik off" onclick="mKeluar(${j})">BATAL IKUT</button>`
+        : `<button class="ik off" onclick="mIkut(${j})">IKUT</button>`;
+    }
+    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}${infoIkut}</div><div class="hdr"><span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>${pilIkut}</div></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
   }
   el.innerHTML = html;
 }
@@ -421,10 +438,12 @@ function mRenderAkun() {
 async function mMuatPublik() {
   if (DEMO) {
     for (let j = 1; j <= 11; j++) M.aktif[j] = j !== 9 && j !== 4;
+    IKUT_JALUR.forEach((j) => { M.tot[j] = 37 + j; });
     M.t = { 5: { slot: 100n, max: 0n, jeda: 0n, tetap: 0n, min: 1000000000n }, 10: { slot: 20n, max: 50n * TEN(18), jeda: 3n, tetap: 0n, min: 0n }, 11: { slot: 20n, max: 110n * TEN(18), jeda: 6n, tetap: 1000000000n, min: 1000000000n } };
     return;
   }
   const a = [];
+  IKUT_JALUR.forEach((j) => a.push(ri.totalIkut(j).then((v) => { M.tot[j] = Number(v); }).catch(() => {})));
   for (let j = 1; j <= 11; j++) a.push(rc.aktif(j).then((v) => { M.aktif[j] = v; }).catch(() => {}));
   PARAM.forEach(([j, k]) => a.push(rc.param(j, key32(k)).then((v) => { M.p[j + k] = BigInt(v.toString()); }).catch(() => {})));
   TUKAR.forEach((j) => a.push(Promise.all([rc.maxSlot(j), rc.maxPerOrang(j), rc.jedaHari(j), rc.rasioTetap(j), rc.rasioMin(j)]).then((r) => { M.t[j] = { slot: BigInt(r[0]), max: BigInt(r[1]), jeda: BigInt(r[2]), tetap: BigInt(r[3]), min: BigInt(r[4]) }; }).catch(() => {})));
@@ -434,8 +453,9 @@ async function mMuatPublik() {
   await Promise.all(a);
 }
 async function mMuatAkun() {
-  if (DEMO) { me = me || '0xDEMO'; M.hak = 200n * TEN(18); M.klaim = 35n * TEN(17); M.old = 1250n * TEN(9); M.antri = { 11: 10n * TEN(9) }; M.lp = 12n * TEN(17); M.pos = [{ id: 0, lp: 5n * TEN(17), mulai: BigInt(Math.floor(Date.now() / 1000) - 864000), kunci: 2592000n, bonusTotal: 30n * TEN(18), bonusDibayar: 8n * TEN(18), ditarik: false, pending: 2n * TEN(18) }]; return; }
+  if (DEMO) { me = me || '0xDEMO'; M.ikut = { 1: true, 2: true }; M.urut = { 1: 7, 2: 7 }; M.hak = 200n * TEN(18); M.klaim = 35n * TEN(17); M.old = 1250n * TEN(9); M.antri = { 11: 10n * TEN(9) }; M.lp = 12n * TEN(17); M.pos = [{ id: 0, lp: 5n * TEN(17), mulai: BigInt(Math.floor(Date.now() / 1000) - 864000), kunci: 2592000n, bonusTotal: 30n * TEN(18), bonusDibayar: 8n * TEN(18), ditarik: false, pending: 2n * TEN(18) }]; return; }
   if (!me) return;
+  await Promise.all(IKUT_JALUR.map(async (j) => { try { M.ikut[j] = await ri.ikut(j, me); M.urut[j] = Number(await ri.urutan(j, me)); } catch (e) {} }));
   const old = new ethers.Contract(OLD_ADDR, ABI_ERC20, provRead), lpc = new ethers.Contract(PAIR_ADDR, ABI_ERC20, provRead);
   const r = await Promise.all([rc.hak(me), rc.klaimable(me), old.balanceOf(me), lpc.balanceOf(me), rc.jumlahPosLP(), ...TUKAR.map((j) => rc.antri(j, me))]);
   M.hak = BigInt(r[0].toString()); M.klaim = BigInt(r[1].toString()); M.old = BigInt(r[2].toString()); M.lp = BigInt(r[3].toString());
@@ -465,6 +485,8 @@ function mSetor() {
   mKirim(async () => { await mIzin(OLD_ADDR, v); toast('Langkah 2: setor...', 30000); return wc.setor(v); }, 'Setor berhasil, vesting bertambah');
 }
 function mAntre(j) { const v = mAngka('aq' + j, 9); if (v == null) return; if (me && v > M.old) { toast('Melebihi saldo INDC'); return; } mKirim(async () => { await mIzin(OLD_ADDR, v); toast('Langkah 2: antre...', 30000); return wc.antre(j, v); }, 'Masuk antrean'); }
+function mIkut(j) { mKirim(() => wi.ikutJalur(j), 'Anda sudah ikut Jalur ' + j); }
+function mKeluar(j) { if (confirm('Keluar dari jalur ini? Jalur tidak lagi berlaku untuk Anda sampai Anda ikut lagi.')) mKirim(() => wi.keluarJalur(j), 'Anda keluar dari Jalur ' + j); }
 function mBatal(j) { mKirim(() => wc.batalAntre(j, M.antri[j]), 'Antrean dibatalkan'); }
 function mKlaim() { mKirim(() => wc.klaim(), 'INDC masuk ke wallet'); }
 function mSetorLP() { const v = mAngka('lpJml', 18); if (v == null) return; mKirim(async () => { await mIzin(PAIR_ADDR, v); toast('Langkah 2: setor LP...', 30000); return wc.setorLP(v); }, 'LP tersetor'); }
@@ -489,7 +511,7 @@ async function bacaOwner() {
       try {
         const pv = new ethers.providers.StaticJsonRpcProvider(u, 56);
         const o = await new ethers.Contract(JALUR_ADDR, ABI, pv).owner();
-        if (o) { provRead = pv; rc = new ethers.Contract(JALUR_ADDR, ABI, pv); return o; }
+        if (o) { provRead = pv; rc = new ethers.Contract(JALUR_ADDR, ABI, pv); ri = new ethers.Contract(IKUT_ADDR, ABI_IKUT, pv); return o; }
       } catch (e) {}
     }
   }
@@ -503,7 +525,7 @@ async function connectWallet() {
     await window.ethereum.request({ method: 'eth_requestAccounts' });
     try { await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x38' }] }); } catch (e) {}
     const p = new ethers.providers.Web3Provider(window.ethereum, 'any'); signer = p.getSigner(); me = await signer.getAddress();
-    wc = new ethers.Contract(JALUR_ADDR, ABI, signer);
+    wc = new ethers.Contract(JALUR_ADDR, ABI, signer); wi = new ethers.Contract(IKUT_ADDR, ABI_IKUT, signer);
     document.getElementById('walletBtn').textContent = me.slice(0, 6) + '…' + me.slice(-4);
     isOwner = false;
     const own = await bacaOwner();
@@ -514,7 +536,7 @@ async function connectWallet() {
 (function mulai() {
   if (typeof ethers === 'undefined' && !DEMO) { toast('Gagal memuat pustaka, periksa koneksi', 8000); }
   if (typeof ethers === 'undefined') window.ethers = { utils: { formatBytes32String: (s) => s } };
-  if (!DEMO) { provRead = new ethers.providers.StaticJsonRpcProvider(RPC, 56); rc = new ethers.Contract(JALUR_ADDR, ABI, provRead); }
+  if (!DEMO) { provRead = new ethers.providers.StaticJsonRpcProvider(RPC, 56); rc = new ethers.Contract(JALUR_ADDR, ABI, provRead); ri = new ethers.Contract(IKUT_ADDR, ABI_IKUT, provRead); }
   mMuat().then(() => {
     if (DEMO && location.search.includes('dev')) { isOwner = true; me = '0xDEMO'; aktifkanDev(); }
     if (DEMO) document.getElementById('walletBtn').textContent = '0xa16E…09Cc';
