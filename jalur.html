@@ -413,16 +413,17 @@ function mRender() {
       aksi = `<div class="ac"><div class="info">Saldo LP Anda: <b>${fmt(M.lp, 18, 4)}</b>. LP tidak bisa ditarik sebelum masa kunci selesai.</div>
         <div class="mini"><input id="lpJml" type="number" inputmode="decimal" placeholder="jumlah LP"><button class="g" onclick="mMaks('lpJml',true)">MAKS</button><button onclick="mSetorLP()">SETOR</button></div>${pos}</div>`;
     }
-    let infoIkut = '', pilIkut = '';
+    let infoIkut = '', pilIkut = '', sembunyiBdg = false;
     if (IKUT_JALUR.includes(j) && on) {
       const tot = M.tot[j] || 0, sudahIkut = !!M.ikut[j], u = M.urut[j] || 0;
       const slot = j === 2 ? Number(M.p['2slot'] || 100n) : 0;
       infoIkut = `<div class="ikinfo">${tot} ikut` + (slot ? ` · slot ${Math.min(tot, slot)}/${slot}` : '') + (me && sudahIkut ? ` · Anda ke-${u}${slot && u > slot ? ' (di luar slot)' : ''}` : '') + `</div>`;
-      if (me) pilIkut = sudahIkut
+      pilIkut = sudahIkut
         ? `<button class="ik off" onclick="mKeluar(${j})">BATAL IKUT</button>`
         : `<button class="ik off" onclick="mIkut(${j})">IKUT</button>`;
+      if (!(me && sudahIkut)) sembunyiBdg = true;   // belum ikut: tidak ada label AKTIF
     }
-    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}${infoIkut}</div><div class="hdr"><span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>${pilIkut}</div></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
+    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}${infoIkut}</div><div class="hdr">${sembunyiBdg ? '' : `<span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>`}${pilIkut}</div></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
   }
   el.innerHTML = html;
 }
