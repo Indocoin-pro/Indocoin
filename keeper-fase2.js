@@ -60,7 +60,7 @@ const jalur = new ethers.Contract(JALUR, ABI_JALUR, wallet);
 const pair = new ethers.Contract(PAIR, ABI_PAIR, provider);
 const ikutC = new ethers.Contract(IKUT, ABI_IKUT, provider);
 // aturan IKUT: masa 7 hari, jeda 24 jam, saldo vesting minimal 500 INDC (lihat keeper-aturan.js)
-const aturan = require('./keeper-aturan.js')({ provider, jalur, stateFile: process.env.STATE_IKUT2 || './ikut-state2.json', log });
+const aturan = require('./keeper-aturan.js')({ provider, jalur, stateFile: process.env.STATE_IKUT || './ikut-state.json', log, bacaSaja: true });
 
 // ---------- state ----------
 let S = { lastPair: 0, net: {}, lastJ2: 0 };

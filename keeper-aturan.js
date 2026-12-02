@@ -1,12 +1,17 @@
 // keeper-aturan.js — aturan IKUT Jalur Pembuka, dipakai bersama oleh keeper fase 1 dan fase 2.
 // Letakkan di /root/keeper/ (sebelah keeper-jalur.js). Tidak perlu kontrak baru.
 //
-// Aturan (semua jalur IKUT):
+// Aturan (jalur IKUT yang sudah berjalan: 1, 2, 3, 6):
 //  1. Masa ikut 7 hari sejak klik IKUT. Lewat itu tidak dihitung lagi.
 //  2. Jeda 24 jam setelah masa ikut berakhir sebelum IKUT berikutnya mulai dihitung.
 //  3. Saldo vesting (hak) di bawah 500 INDC: tidak dihitung selama saldo belum cukup.
 //  4. Antrean (mis. slot Jalur 2) diurutkan menurut waktu mulai periode ikut yang sekarang.
-// Waktu IKUT dibaca dari event Ikut/Keluar kontrak JalurIkut (0x9Cb26260B418D61bE68aa21a61721EB8c61093bD).
+//
+// Cara kerja: RPC publik menolak getLogs, jadi waktu IKUT dicatat sejak keeper hidup:
+//  - event Ikut/Keluar baru dibaca lewat `provider` (Alchemy, 10 blok per panggilan);
+//  - tiap 5 menit daftar peserta di kontrak IKUT dicocokkan (menangkap yang terlewat).
+// Peserta yang sudah ikut sebelum keeper mulai mencatat dihitung mulai saat pertama terlihat.
+// Hanya satu proses yang menulis file catatan (keeper fase 1). Fase 2 memakai { bacaSaja: true }.
 const fs = require('fs');
 const { ethers } = require('ethers');
 
@@ -14,88 +19,108 @@ const IKUT = '0x9Cb26260B418D61bE68aa21a61721EB8c61093bD';
 const MASA = Number(process.env.IKUT_MASA_HARI || 7) * 86400;
 const JEDA = Number(process.env.IKUT_JEDA_JAM || 24) * 3600;
 const MIN = ethers.utils.parseUnits(String(process.env.IKUT_MIN_SALDO || 500), 18);
-const LOOKBACK = 300000;   // blok yang dibaca mundur saat pertama kali jalan (kontrak IKUT baru dibuat hari ini)
-const READ_RPCS = ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed1.binance.org', 'https://bsc-dataseed.bnbchain.org', 'https://bsc-dataseed1.defibit.io'];
+const JALUR_IKUT = (process.env.IKUT_JALUR || '1,2,3,6').split(',').map(Number);
+const CHUNK = 10;                 // batas getLogs paket gratis Alchemy
+const MAKS_MUNDUR = 3000;         // paling jauh membaca event mundur (blok); sisanya ditutup pencocokan daftar
+const SELANG_COCOK = 300;         // detik antar pencocokan daftar
 
 const ABI = [
   'event Ikut(address indexed user, uint8 indexed jalur, uint256 urutan)',
   'event Keluar(address indexed user, uint8 indexed jalur)',
-  'function ikut(uint8,address) view returns (bool)'
+  'function ikut(uint8,address) view returns (bool)',
+  'function jumlah(uint8) view returns (uint256)',
+  'function daftar(uint8,uint256) view returns (address)'
 ];
 const iface = new ethers.utils.Interface(ABI);
 const T_IKUT = iface.getEventTopic('Ikut');
 const T_KELUAR = iface.getEventTopic('Keluar');
 
-module.exports = function buatAturan({ provider, jalur, stateFile, log }) {
+module.exports = function buatAturan({ provider, jalur, stateFile, log, bacaSaja }) {
   const ikutC = new ethers.Contract(IKUT, ABI, provider);
-  const reads = READ_RPCS.map((u) => new ethers.providers.StaticJsonRpcProvider(u, 56));
-  let S = { last: 0, rec: {} };
-  try { S = Object.assign(S, JSON.parse(fs.readFileSync(stateFile, 'utf8'))); } catch (e) {}
-  const simpan = () => fs.writeFileSync(stateFile, JSON.stringify(S));
+  let S = { last: 0, cocok: 0, rec: {}, daftar: {} };
+  let mtime = 0;
+  function muat() {
+    try {
+      const st = fs.statSync(stateFile);
+      if (st.mtimeMs === mtime) return;
+      mtime = st.mtimeMs;
+      S = Object.assign({ last: 0, cocok: 0, rec: {}, daftar: {} }, JSON.parse(fs.readFileSync(stateFile, 'utf8')));
+    } catch (e) {}
+  }
+  muat();
+  const simpan = () => { if (bacaSaja) return; fs.writeFileSync(stateFile, JSON.stringify(S)); try { mtime = fs.statSync(stateFile).mtimeMs; } catch (e) {} };
   const kunci = (j, u) => j + ':' + u.toLowerCase();
   const sekarang = () => Math.floor(Date.now() / 1000);
-  const tsCache = {};
 
-  async function waktuBlok(n) {
-    if (tsCache[n]) return tsCache[n];
-    for (const p of reads) { try { const bl = await p.getBlock(n); tsCache[n] = bl.timestamp; return bl.timestamp; } catch (e) {} }
-    throw new Error('waktu blok ' + n + ' tidak terbaca');
+  function masuk(j, u, t) {
+    const k = kunci(j, u); const prev = S.rec[k];
+    let efektif = t;
+    if (prev && prev.akhir) efektif = Math.max(t, prev.akhir + JEDA);
+    S.rec[k] = { mulai: efektif, akhir: 0, on: true };
+  }
+  function keluar(j, u, t) {
+    const prev = S.rec[kunci(j, u)];
+    if (prev && prev.on) { prev.akhir = Math.min(t, prev.mulai + MASA); prev.on = false; }
   }
 
-  async function ambilLog(from, to) {
-    const out = [];
-    let f = from;
-    while (f <= to) {
-      let size = 5000, ok = false;
-      while (!ok) {
-        const t = Math.min(f + size - 1, to);
-        for (const p of reads) {
-          try { out.push(...await p.getLogs({ address: IKUT, fromBlock: f, toBlock: t, topics: [[T_IKUT, T_KELUAR]] })); f = t + 1; ok = true; break; } catch (e) {}
-        }
-        if (!ok) { if (size <= 10) throw new Error('getLogs IKUT gagal'); size = Math.max(10, Math.floor(size / 5)); }
-      }
-    }
-    return out;
-  }
-
-  // Baca event IKUT/Keluar terbaru, perbarui catatan waktu mulai tiap peserta.
+  // Baca event baru dan cocokkan daftar peserta. Dipanggil tiap siklus oleh keeper fase 1.
   async function segarkan() {
-    let head;
-    for (const p of reads) { try { head = await p.getBlockNumber(); break; } catch (e) {} }
-    if (!head) head = await provider.getBlockNumber();
-    const from = S.last ? S.last + 1 : Math.max(1, head - LOOKBACK);
-    if (from > head) return;
-    const logs = (await ambilLog(from, head)).sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
-    for (const l of logs) {
-      const ev = iface.parseLog(l);
-      const t = await waktuBlok(l.blockNumber);
-      const k = kunci(ev.args.jalur, ev.args.user);
-      const prev = S.rec[k];
-      if (ev.name === 'Ikut') {
-        let efektif = t;
-        if (prev && prev.akhir) efektif = Math.max(t, prev.akhir + JEDA);
-        S.rec[k] = { mulai: efektif, akhir: 0 };
-      } else if (prev) {
-        prev.akhir = Math.min(t, prev.mulai + MASA);
+    if (bacaSaja) { muat(); return; }
+    const head = await provider.getBlockNumber();
+    if (!S.last) S.last = head;                       // mulai mencatat dari sekarang
+    const from = Math.max(S.last + 1, head - MAKS_MUNDUR);
+    let jumlahEvent = 0;
+    try {
+      const logs = [];
+      for (let f = from; f <= head; f += CHUNK) {
+        logs.push(...await provider.getLogs({ address: IKUT, fromBlock: f, toBlock: Math.min(f + CHUNK - 1, head), topics: [[T_IKUT, T_KELUAR]] }));
       }
+      logs.sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
+      for (const l of logs) {
+        const ev = iface.parseLog(l);
+        const j = Number(ev.args.jalur);
+        if (!JALUR_IKUT.includes(j)) continue;
+        const t = (await provider.getBlock(l.blockNumber)).timestamp;
+        if (ev.name === 'Ikut') masuk(j, ev.args.user, t); else keluar(j, ev.args.user, t);
+        jumlahEvent++;
+      }
+      S.last = head;
+    } catch (e) { log('IKUT: baca event gagal (' + (e.reason || e.message) + '), dicoba lagi siklus berikut'); }
+
+    // pencocokan daftar peserta dengan kontrak (tiap 5 menit)
+    const now = sekarang();
+    if (now - S.cocok >= SELANG_COCOK) {
+      try {
+        for (const j of JALUR_IKUT) {
+          const n = (await ikutC.jumlah(j)).toNumber();
+          const dft = S.daftar[j] || (S.daftar[j] = []);
+          for (let i = dft.length; i < n; i++) dft.push(await ikutC.daftar(j, i));
+          for (const u of dft) {
+            const on = await ikutC.ikut(j, u); const r = S.rec[kunci(j, u)];
+            if (on && !(r && r.on)) masuk(j, u, now);
+            else if (!on && r && r.on) keluar(j, u, now);
+          }
+        }
+        S.cocok = now;
+      } catch (e) { log('IKUT: pencocokan daftar gagal (' + (e.reason || e.message) + ')'); }
     }
-    S.last = head;
     simpan();
-    if (logs.length) log('IKUT: ' + logs.length + ' event baru dibaca sampai blok ' + head);
+    if (jumlahEvent) log('IKUT: ' + jumlahEvent + ' event baru dicatat');
   }
 
   // Boleh dihitung sekarang? (on-chain ikut + masa 7 hari + saldo minimal)
   async function layak(j, u) {
+    muat();
     if (!(await ikutC.ikut(j, u))) return false;
     const k = kunci(j, u);
     let r = S.rec[k];
-    if (!r) { r = { mulai: sekarang(), akhir: 0 }; S.rec[k] = r; simpan(); }   // ikut sebelum jangkauan baca: hitung dari sekarang
+    if (!r || !r.on) { masuk(j, u, sekarang()); r = S.rec[k]; simpan(); }   // belum tercatat: hitung dari sekarang
     const now = sekarang();
     if (now < r.mulai || now >= r.mulai + MASA) return false;
     if ((await jalur.hak(u)).lt(MIN)) return false;   // saldo di bawah minimum: tidak dihitung; lanjut sendiri bila saldo cukup lagi
     return true;
   }
 
-  const mulai = (j, u) => (S.rec[kunci(j, u)] || { mulai: sekarang() }).mulai;
+  const mulai = (j, u) => { muat(); return (S.rec[kunci(j, u)] || { mulai: sekarang() }).mulai; };
   return { segarkan, layak, mulai, MASA, JEDA, MIN };
 };

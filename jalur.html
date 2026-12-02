@@ -464,8 +464,10 @@ async function mRiwayatIkut() {
   const ifc = new ethers.utils.Interface(['event Ikut(address indexed user, uint8 indexed jalur, uint256 urutan)', 'event Keluar(address indexed user, uint8 indexed jalur)']);
   const topics = [[ifc.getEventTopic('Ikut'), ifc.getEventTopic('Keluar')], ethers.utils.hexZeroPad(me, 32)];
   let logs = null;
-  for (const u of RPC_LOG) {
-    const p = new ethers.providers.StaticJsonRpcProvider(u, 56);
+  const kandidat = [];
+  if (signer && signer.provider) kandidat.push(signer.provider);          // RPC milik wallet member biasanya melayani getLogs
+  RPC_LOG.forEach((u) => kandidat.push(new ethers.providers.StaticJsonRpcProvider(u, 56)));
+  for (const p of kandidat) {
     try {
       const head = await p.getBlockNumber();
       for (const jarak of [1800000, 300000]) {
