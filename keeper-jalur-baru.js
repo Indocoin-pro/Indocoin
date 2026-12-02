@@ -71,6 +71,8 @@ const referral = new ethers.Contract(REFERRAL, ABI_REF, provider);
 const pair = new ethers.Contract(PAIR, ABI_PAIR, provider);
 const indc = new ethers.Contract(NEW, ABI_ERC20, provider);
 const ikutC = new ethers.Contract(IKUT, ABI_IKUT, provider);
+// aturan IKUT: masa 7 hari, jeda 24 jam, saldo vesting minimal 500 INDC (lihat keeper-aturan.js)
+const aturan = require('./keeper-aturan.js')({ provider, jalur, stateFile: process.env.STATE_IKUT1 || './ikut-state1.json', log });
 
 // ---------- state ----------
 let S = { lastStake: 0, lastPair: 0, lastAntre: 0, stakes: {}, pending6: [], antre: {}, samples: [], lastDaily: 0, lastTenor: 0 };
@@ -138,7 +140,7 @@ async function scanStakes(head) {
     if (price.isZero()) { log('hargaRef kosong, lewati kredit stake', id.toString()); continue; }
     try {
       // jalur 3: stake sendiri
-      if ((await jalur.aktif(3)) && (await ikutC.ikut(3, user))) {
+      if ((await jalur.aktif(3)) && (await aturan.layak(3, user))) {
         const pct = await jalur.param(3, key('persen'));
         const amt = usdtToIndc(usdt.mul(pct).div(BPS), price);
         await send(jalur.kredit(user, 3, amt, ethers.utils.id('J3:' + id.toString())));
@@ -153,7 +155,7 @@ async function scanStakes(head) {
           const info = await referral.getUserInfo(cur);
           const up = info.upline;
           if (!up || up === ethers.constants.AddressZero) break;
-          if ((await jalur.hak(up)).gt(0) && (await ikutC.ikut(1, up))) ikut.push(up);
+          if ((await jalur.hak(up)).gt(0) && (await aturan.layak(1, up))) ikut.push(up);
           cur = up;
         }
         if (ikut.length) {
@@ -178,7 +180,7 @@ async function tenorHarian(today) {
   const now = Math.floor(Date.now() / 1000);
   for (const [id, st] of Object.entries(S.stakes)) {
     if (now > st.lockEnd) continue;                                   // masa kunci habis
-    if (!(await ikutC.ikut(3, st.user))) continue;                    // belum/tidak ikut Jalur 3
+    if (!(await aturan.layak(3, st.user))) continue;                    // belum/tidak ikut Jalur 3
     try { const cur = await staking.getStake(id); if (cur.principalPaid || cur.closedEmergency) continue; } catch (e) {}
     const bps = await jalur.param(3, key(st.tenor || 'tenor3'));      // bps per hari dari modal
     if (bps.isZero()) continue;
@@ -200,7 +202,7 @@ async function scanPair(head) {
     if (out.isZero()) continue;
     const to = a.to;
     if ((await jalur.hak(to)).isZero()) continue;
-    if (!(await ikutC.ikut(6, to))) continue;                     // hanya yang ikut Jalur 6
+    if (!(await aturan.layak(6, to))) continue;                     // hanya yang ikut Jalur 6
     const blk = await ev.getBlock();
     S.pending6.push({ user: to, amount: out.toString(), ts: blk.timestamp, ref: ev.transactionHash + ':' + ev.logIndex });
   }
@@ -312,6 +314,7 @@ async function harian(today) {
 
 async function siklus() {
   const head = await provider.getBlockNumber();
+  try { await aturan.segarkan(); } catch (e) { log('IKUT segarkan gagal:', e.message); }
   await sampleHarga();
   await scanStakes(head);
   await scanPair(head);

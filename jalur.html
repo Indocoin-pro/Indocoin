@@ -151,6 +151,8 @@ const DEV_HTML = "<div class=\"card\">\n    <h3>Ringkasan</h3>\n    <div class=\
 const JALUR_ADDR = '0x293ae0d56583D2acd7dca4a62c0DF84923c259d6';
 const IKUT_ADDR  = '0x9Cb26260B418D61bE68aa21a61721EB8c61093bD';
 const IKUT_JALUR = [1, 2, 3, 4, 6, 8, 9];
+const IKUT_MASA = 7 * 86400, IKUT_JEDA = 86400, IKUT_MIN = 500n * 10n ** 18n;   // masa ikut 7 hari, jeda 24 jam, saldo vesting minimal 500 INDC
+const RPC_LOG = ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed1.binance.org', 'https://bsc-dataseed.bnbchain.org'];
 const ABI_IKUT = ['function ikut(uint8,address) view returns (bool)','function urutan(uint8,address) view returns (uint256)','function totalIkut(uint8) view returns (uint256)','function ikutJalur(uint8)','function keluarJalur(uint8)'];
 const NEW_ADDR   = '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41';
 const RPC        = 'https://bsc-dataseed1.binance.org';
@@ -368,7 +370,7 @@ ABI.push(
 const OLD_ADDR = '0xD772c96e1beFd2ea9C9a83182c71f4d32f306571';
 const PAIR_ADDR = '0x4dC1211BD4b2C72adE9328Fc3E2459C7be0784b1';
 const DEF = {'1persen':1000n,'1maksUpline':10n,'2persen':1000n,'2slot':100n,'3persen':300n,'3tenor3':3n,'3tenor6':5n,'3tenor12':8n,'4persen':2500n,'5persenPool':100n,'5jangkar':20000000000000000n,'6persen':500n,'6hari':3n,'8persen':500n,'8hari':30n,'9persen':1000n,'10jangkar':33333333333333333n};
-const M = { ikut: {}, urut: {}, tot: {}, aktif: {}, p: {}, t: {}, lpBps: 1000n, lpKunci: 2592000n, rasioHak: 1000000000n, hak: 0n, klaim: 0n, old: 0n, antri: {}, lp: 0n, pos: [] };
+const M = { rw: {}, ikut: {}, urut: {}, tot: {}, aktif: {}, p: {}, t: {}, lpBps: 1000n, lpKunci: 2592000n, rasioHak: 1000000000n, hak: 0n, klaim: 0n, old: 0n, antri: {}, lp: 0n, pos: [] };
 const pv = (j, k) => (M.p[j + k] != null ? M.p[j + k] : DEF[j + k]);
 const pct = (bps, fr) => fmt(BigInt(bps), 2, fr == null ? 2 : fr) + '%';
 const usd = (v) => '$' + fmt(BigInt(v), 18, 4);
@@ -379,23 +381,23 @@ function rasioTeks(j) {
   return 'mengikuti harga, acuan ' + usd(jg);
 }
 const DESK = {
-  1: () => `Dapat dari stake anggota di jaringan Anda. ${pct(pv(1, 'persen'))} dari setiap stake di Parama dibagi rata ke maksimal ${fmt(BigInt(pv(1, 'maksUpline')), 0)} upline terdekat yang sudah mengikuti Jalur Pembuka.`,
-  2: () => `${pct(pv(2, 'persen'))} dari kenaikan likuiditas harian dibagi rata ke maksimal ${fmt(BigInt(pv(2, 'slot')), 0)} peserta. Dihitung setiap 00:00 WIB.`,
-  3: () => `${pct(pv(3, 'persen'))} dari setiap stake Anda di Parama, ditambah pembukaan harian atas modal: ${pct(pv(3, 'tenor3'))} / ${pct(pv(3, 'tenor6'))} / ${pct(pv(3, 'tenor12'))} per hari untuk tenor 3 / 6 / 12 bulan.`,
-  4: () => `${pct(pv(4, 'persen'))} dari margin layanan. Saat ini berlaku untuk PPOB, layanan lain menyusul.`,
-  5: () => { const t = mTukar(5); return `Cairkan vesting lebih cepat: INDC yang Anda setor diganti INDC yang bisa langsung diambil, ${rasioTeks(5)}. Kuota harian dibagi rata ke peserta antre${t.slot > 0n ? ` (maksimal ${fmt(t.slot, 0)} akun per hari)` : ''}. Yang belum terproses tetap di antrean.`; },
-  6: () => `${pct(pv(6, 'persen'))} dari setiap pembelian INDC di PancakeSwap, dibayar setelah ditahan ${fmt(BigInt(pv(6, 'hari')), 0)} hari, hanya untuk bagian yang masih Anda pegang.`,
-  7: () => `Setor LP INDC/USDT, terkunci ${fmt(M.lpKunci / 86400n, 0)} hari. Sebesar ${pct(M.lpBps)} dari nilai LP (dalam INDC) terbuka harian selama masa kunci.`,
-  8: () => `${pct(pv(8, 'persen'))} dari USDT yang Anda suplai ke INDC Flex bila bertahan ${fmt(BigInt(pv(8, 'hari')), 0)} hari, di luar imbal hasil Flex sendiri.`,
-  9: () => `${pct(pv(9, 'persen'))} dari nilai penjualan Anda di Bazar.`,
-  10: () => { const t = mTukar(10); return `Pencairan cepat, ${rasioTeks(10)}. Maksimal ${fmt(t.max, 18, 2)} INDC per orang, ${fmt(t.slot, 0)} akun per hari, ikut lagi setelah ${fmt(t.jeda, 0)} hari.`; },
-  11: () => { const t = mTukar(11); return `Pencairan santai ${rasioTeks(11)}. Maksimal ${fmt(t.max, 18, 2)} INDC per orang, ${fmt(t.slot, 0)} akun per hari, ikut lagi setelah ${fmt(t.jeda, 0)} hari.`; },
+  1: () => `Setiap anggota di jaringan Anda stake di Parama, saldo vesting Anda otomatis pindah ke Siap diambil. Jumlah yang pindah dihitung <b>${pct(pv(1, 'persen'))}</b> dari nilai stake mereka, hanya sebagai dasar hitungan. Berlaku untuk <b>${fmt(BigInt(pv(1, 'maksUpline')), 0)}</b> upline terdekat yang IKUT.`,
+  2: () => `Setiap hari, kalau dana yang masuk ke INDC lebih banyak dari yang keluar, saldo vesting Anda otomatis pindah ke Siap diambil. Jumlah yang pindah dihitung <b>${pct(pv(2, 'persen'))}</b> dari selisih itu, hanya sebagai dasar hitungan. Berlaku untuk <b>${fmt(BigInt(pv(2, 'slot')), 0)}</b> peserta IKUT pertama.`,
+  3: () => `Setiap Anda stake di Parama, saldo vesting Anda otomatis pindah ke Siap diambil. Jumlah yang pindah dihitung <b>${pct(pv(3, 'persen'))}</b> dari nilai stake, hanya sebagai dasar hitungan.`,
+  4: () => `Segera hadir.`,
+  5: () => { const t = mTukar(5); return `Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil${t.slot > 0n ? `. Batasnya <b>${fmt(t.slot, 0)}</b> akun per hari` : ''}. Yang belum kebagian tetap antre ke hari berikutnya.`; },
+  6: () => `Setiap Anda beli INDC di PancakeSwap, setelah <b>${fmt(BigInt(pv(6, 'hari')), 0)}</b> hari saldo vesting Anda otomatis pindah ke Siap diambil. Jumlah yang pindah dihitung <b>${pct(pv(6, 'persen'))}</b> dari nilai pembelian, hanya sebagai dasar hitungan.`,
+  7: () => `Setor LP INDC/USDT dan biarkan terkunci <b>${fmt(M.lpKunci / 86400n, 0)}</b> hari. Selama terkunci, saldo vesting Anda pindah ke Siap diambil tiap hari. Totalnya dihitung <b>${pct(M.lpBps)}</b> dari nilai LP, hanya sebagai dasar hitungan.`,
+  8: () => `Segera hadir.`,
+  9: () => `Segera hadir.`,
+  10: () => { const t = mTukar(10); return `Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil, dengan cepat. Batasnya <b>${fmt(t.max, 18, 2)}</b> INDC per orang dan <b>${fmt(t.slot, 0)}</b> akun per hari. Bisa ikut lagi setelah <b>${fmt(t.jeda, 0)}</b> hari.`; },
+  11: () => { const t = mTukar(11); return `Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil, dengan santai, 1 : 1. Batasnya <b>${fmt(t.max, 18, 2)}</b> INDC per orang dan <b>${fmt(t.slot, 0)}</b> akun per hari. Bisa ikut lagi setelah <b>${fmt(t.jeda, 0)}</b> hari.`; },
 };
 const SEGERA = [4, 8, 9];
 const KET_MATI = { 9: 'SEGERA', 4: 'SEGERA', 8: 'SEGERA' };
 
 function mRender() {
-  const el = document.getElementById('jalurCards'); let html = '<div class="jd" style="margin:6px 2px 8px;font-size:12px;">Jalur yang tersedia</div>';
+  const el = document.getElementById('jalurCards'); let html = '<div class="jd" style="margin:6px 2px 8px;font-size:12px;">Jalur yang tersedia</div><div class="jd" style="margin:0 2px 10px;font-size:12px;">Angka di setiap jalur adalah patokan dan dapat disesuaikan.</div>';
   for (let j = 1; j <= 11; j++) {
     const on = !!M.aktif[j] && !SEGERA.includes(j);
     let aksi = '';
@@ -416,13 +418,15 @@ function mRender() {
     }
     let infoIkut = '', pilIkut = '', sembunyiBdg = false;
     if (IKUT_JALUR.includes(j) && on) {
-      const tot = M.tot[j] || 0, sudahIkut = !!M.ikut[j], u = M.urut[j] || 0;
+      const tot = M.tot[j] || 0, u = M.urut[j] || 0, st = mStatusIkut(j);
       const slot = j === 2 ? Number(M.p['2slot'] || 100n) : 0;
-      infoIkut = `<div class="ikinfo">${tot} ikut` + (slot ? ` · slot ${Math.min(tot, slot)}/${slot}` : '') + (me && sudahIkut ? ` · Anda ke-${u}${slot && u > slot ? ' (di luar slot)' : ''}` : '') + `</div>`;
-      pilIkut = sudahIkut
-        ? `<button class="ik off" onclick="mKeluar(${j})">BATAL IKUT</button>`
-        : `<button class="ik off" onclick="mIkut(${j})">IKUT</button>`;
-      if (!(me && sudahIkut)) sembunyiBdg = true;   // belum ikut: tidak ada label AKTIF
+      const jam = (t) => { const d = t - Math.floor(Date.now() / 1000); return d >= 3600 ? Math.ceil(d / 3600) + ' jam' : Math.max(1, Math.ceil(d / 60)) + ' menit'; };
+      const hari = (t) => { const d = t - Math.floor(Date.now() / 1000); return d >= 86400 ? Math.ceil(d / 86400) + ' hari' : jam(t); };
+      infoIkut = `<div class="ikinfo">${tot} ikut` + (slot ? ` · slot ${Math.min(tot, slot)}/${slot}` : '') + (me && st.s === 'aktif' ? ` · Anda ke-${u}${slot && u > slot ? ' (di luar slot)' : ''}` : '') + (me && st.s === 'aktif' && st.sampai ? ` · sisa ${hari(st.sampai)}` : '') + (me && st.s === 'tunggu' ? ` · masa ikut selesai, bisa ikut lagi dalam ${jam(st.buka)}` : '') + (me && st.s === 'saldo' ? ' · saldo vesting minimal 500 INDC' : '') + `</div>`;
+      if (me && st.s === 'aktif') pilIkut = `<button class="ik off" onclick="mKeluar(${j})">BATAL IKUT</button>`;
+      else if (me && (st.s === 'tunggu' || st.s === 'saldo')) pilIkut = `<button class="ik off" disabled style="opacity:.5">IKUT</button>`;
+      else pilIkut = `<button class="ik off" onclick="mIkut(${j})">IKUT</button>`;
+      if (!(me && st.s === 'aktif')) sembunyiBdg = true;   // belum ikut: tidak ada label AKTIF
     }
     html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}${infoIkut}</div><div class="hdr">${sembunyiBdg ? '' : `<span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>`}${pilIkut}</div></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
   }
@@ -454,10 +458,50 @@ async function mMuatPublik() {
   a.push(rc.rasioHak().then((v) => { M.rasioHak = BigInt(v.toString()); }).catch(() => {}));
   await Promise.all(a);
 }
+// Riwayat IKUT milik wallet ini (dari event kontrak IKUT), dipakai untuk masa 7 hari dan jeda 24 jam.
+async function mRiwayatIkut() {
+  M.rw = {};
+  const ifc = new ethers.utils.Interface(['event Ikut(address indexed user, uint8 indexed jalur, uint256 urutan)', 'event Keluar(address indexed user, uint8 indexed jalur)']);
+  const topics = [[ifc.getEventTopic('Ikut'), ifc.getEventTopic('Keluar')], ethers.utils.hexZeroPad(me, 32)];
+  let logs = null;
+  for (const u of RPC_LOG) {
+    const p = new ethers.providers.StaticJsonRpcProvider(u, 56);
+    try {
+      const head = await p.getBlockNumber();
+      for (const jarak of [1800000, 300000]) {
+        try { logs = await p.getLogs({ address: IKUT_ADDR, fromBlock: Math.max(1, head - jarak), toBlock: head, topics }); break; } catch (e) {}
+      }
+      if (logs) { M.rwProv = p; break; }
+    } catch (e) {}
+  }
+  if (!logs) return;
+  logs.sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
+  const ts = {};
+  for (const l of logs) {
+    const ev = ifc.parseLog(l); const j = Number(ev.args.jalur);
+    if (!ts[l.blockNumber]) ts[l.blockNumber] = (await M.rwProv.getBlock(l.blockNumber)).timestamp;
+    const t = ts[l.blockNumber]; const prev = M.rw[j];
+    if (ev.name === 'Ikut') M.rw[j] = { mulai: prev && prev.akhir ? Math.max(t, prev.akhir + IKUT_JEDA) : t, akhir: 0 };
+    else if (prev) prev.akhir = Math.min(t, prev.mulai + IKUT_MASA);
+  }
+}
+// Status IKUT yang ditampilkan ke member: aktif | belum | tunggu (jeda 24 jam) | saldo (di bawah minimum)
+function mStatusIkut(j) {
+  const now = Math.floor(Date.now() / 1000), r = M.rw[j];
+  const adaSaldo = M.hak >= IKUT_MIN;
+  if (M.ikut[j]) {
+    if (r && now >= r.mulai + IKUT_MASA) { const buka = r.mulai + IKUT_MASA + IKUT_JEDA; return now < buka ? { s: 'tunggu', buka } : { s: adaSaldo ? 'belum' : 'saldo' }; }
+    if (!adaSaldo) return { s: 'saldo' };
+    return { s: 'aktif', sampai: r ? r.mulai + IKUT_MASA : 0, mulai: r ? r.mulai : 0 };
+  }
+  if (r && r.akhir && now < r.akhir + IKUT_JEDA) return { s: 'tunggu', buka: r.akhir + IKUT_JEDA };
+  return { s: adaSaldo ? 'belum' : 'saldo' };
+}
 async function mMuatAkun() {
-  if (DEMO) { me = me || '0xDEMO'; M.ikut = { 1: true, 2: true }; M.urut = { 1: 7, 2: 7 }; M.hak = 200n * TEN(18); M.klaim = 35n * TEN(17); M.old = 1250n * TEN(9); M.antri = { 11: 10n * TEN(9) }; M.lp = 12n * TEN(17); M.pos = [{ id: 0, lp: 5n * TEN(17), mulai: BigInt(Math.floor(Date.now() / 1000) - 864000), kunci: 2592000n, bonusTotal: 30n * TEN(18), bonusDibayar: 8n * TEN(18), ditarik: false, pending: 2n * TEN(18) }]; return; }
+  if (DEMO) { me = me || '0xDEMO'; M.ikut = { 1: true, 2: true, 6: true }; M.urut = { 1: 7, 2: 7, 6: 3 }; M.hak = 1200n * TEN(18); { const n0 = Math.floor(Date.now() / 1000); M.rw = { 1: { mulai: n0 - 2 * 86400, akhir: 0 }, 2: { mulai: n0 - 7.4 * 86400, akhir: 0 }, 6: { mulai: n0 - 7.2 * 86400 - 40000, akhir: 0 } }; } M.klaim = 35n * TEN(17); M.old = 1250n * TEN(9); M.antri = { 11: 10n * TEN(9) }; M.lp = 12n * TEN(17); M.pos = [{ id: 0, lp: 5n * TEN(17), mulai: BigInt(Math.floor(Date.now() / 1000) - 864000), kunci: 2592000n, bonusTotal: 30n * TEN(18), bonusDibayar: 8n * TEN(18), ditarik: false, pending: 2n * TEN(18) }]; return; }
   if (!me) return;
   await Promise.all(IKUT_JALUR.map(async (j) => { try { M.ikut[j] = await ri.ikut(j, me); M.urut[j] = Number(await ri.urutan(j, me)); } catch (e) {} }));
+  try { await mRiwayatIkut(); } catch (e) {}
   const old = new ethers.Contract(OLD_ADDR, ABI_ERC20, provRead), lpc = new ethers.Contract(PAIR_ADDR, ABI_ERC20, provRead);
   const r = await Promise.all([rc.hak(me), rc.klaimable(me), old.balanceOf(me), lpc.balanceOf(me), rc.jumlahPosLP(), ...TUKAR.map((j) => rc.antri(j, me))]);
   M.hak = BigInt(r[0].toString()); M.klaim = BigInt(r[1].toString()); M.old = BigInt(r[2].toString()); M.lp = BigInt(r[3].toString());
@@ -487,7 +531,13 @@ function mSetor() {
   mKirim(async () => { await mIzin(OLD_ADDR, v); toast('Langkah 2: setor...', 30000); return wc.setor(v); }, 'Setor berhasil, vesting bertambah');
 }
 function mAntre(j) { const v = mAngka('aq' + j, 9); if (v == null) return; if (me && v > M.old) { toast('Melebihi saldo INDC'); return; } mKirim(async () => { await mIzin(OLD_ADDR, v); toast('Langkah 2: antre...', 30000); return wc.antre(j, v); }, 'Masuk antrean'); }
-function mIkut(j) { mKirim(() => wi.ikutJalur(j), 'Anda sudah ikut Jalur ' + j); }
+function mIkut(j) {
+  mKirim(async () => {
+    if (M.ikut[j]) { toast('Langkah 1: perbarui status...', 30000); const x = await wi.keluarJalur(j); await x.wait(); }   // masa lama sudah selesai di tampilan, catatan di kontrak dibersihkan dulu
+    toast(M.ikut[j] ? 'Langkah 2: ikut...' : 'Konfirmasi di wallet...', 30000);
+    return wi.ikutJalur(j);
+  }, 'Anda sudah ikut Jalur ' + j);
+}
 function mKeluar(j) { if (confirm('Keluar dari jalur ini? Jalur tidak lagi berlaku untuk Anda sampai Anda ikut lagi.')) mKirim(() => wi.keluarJalur(j), 'Anda keluar dari Jalur ' + j); }
 function mBatal(j) { mKirim(() => wc.batalAntre(j, M.antri[j]), 'Antrean dibatalkan'); }
 function mKlaim() { mKirim(() => wc.klaim(), 'INDC masuk ke wallet'); }

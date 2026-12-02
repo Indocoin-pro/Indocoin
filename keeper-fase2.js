@@ -59,6 +59,8 @@ const wallet = new ethers.Wallet(process.env.KEEPER_PK, provider);
 const jalur = new ethers.Contract(JALUR, ABI_JALUR, wallet);
 const pair = new ethers.Contract(PAIR, ABI_PAIR, provider);
 const ikutC = new ethers.Contract(IKUT, ABI_IKUT, provider);
+// aturan IKUT: masa 7 hari, jeda 24 jam, saldo vesting minimal 500 INDC (lihat keeper-aturan.js)
+const aturan = require('./keeper-aturan.js')({ provider, jalur, stateFile: process.env.STATE_IKUT2 || './ikut-state2.json', log });
 
 // ---------- state ----------
 let S = { lastPair: 0, net: {}, lastJ2: 0 };
@@ -105,14 +107,16 @@ async function hitungJ2(today) {
   if (price.isZero()) { log('J2: hargaRef kosong, ditunda'); return; }
   if (net.lte(0)) { log('J2 hari', day, 'tidak naik (net USDT', ethers.utils.formatUnits(net, 18) + '), tidak ada pembukaan'); S.lastJ2 = today; return; }
 
-  // peserta: yang menekan IKUT di Jalur 2, urut klik pertama, masih ikut dan masih punya sisa vesting
-  const layak = [];
+  // peserta: yang IKUT Jalur 2, masih dalam masa 7 hari, saldo vesting >= minimum; urut waktu mulai periode ikut
+  try { await aturan.segarkan(); } catch (e) { log('IKUT segarkan gagal:', e.message); }
+  const kandidat = [];
   const n = (await ikutC.jumlah(2)).toNumber();
-  for (let i = 0; i < n && layak.length < slot; i++) {
+  for (let i = 0; i < n; i++) {
     const u = await ikutC.daftar(2, i);
-    if (!(await ikutC.ikut(2, u))) continue;
-    if ((await jalur.hak(u)).gt(0)) layak.push(u);
+    if (await aturan.layak(2, u)) kandidat.push({ u, m: aturan.mulai(2, u), i });
   }
+  kandidat.sort((a, b) => a.m - b.m || a.i - b.i);
+  const layak = kandidat.slice(0, slot).map((x) => x.u);
   if (!layak.length) { log('J2: belum ada peserta'); S.lastJ2 = today; return; }
 
   const totalUsdt = net.mul(persen).div(BPS);
