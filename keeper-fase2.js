@@ -30,6 +30,7 @@ const JAM_HITUNG = 10 * 60;       // jalan setelah 00:10 WIB (keeper fase 1 jala
 
 const ABI_JALUR = [
   'function kredit(address user,uint8 jalur,uint256 jumlah,bytes32 ref)',
+  'function kreditBatch(address[] users,uint8 jalur,uint256[] jumlah,bytes32[] refs)',
   'function refDipakai(bytes32) view returns (bool)',
   'function hak(address) view returns (uint256)',
   'function hargaRef() view returns (uint256)',
@@ -98,14 +99,46 @@ async function scanSwap(head) {
 
 // ---------- Jalur 2: dihitung sekali per hari ----------
 // kirim kredit J2 ke peserta yang belum menerima; yang gagal (mis. gas habis) diulang di siklus berikutnya
-async function kirimJ2(today) {
-  const P = S.j2Plan; const each = b(P.each); const sisa = [];
-  for (const u of P.sisa) {
-    const ref = ethers.utils.id('J2:' + P.day + ':' + u);
-    try { if (await jalur.refDipakai(ref)) continue; } catch (e) {}
-    try { await send(jalur.kredit(u, 2, each, ref)); log('J2', u, ethers.utils.formatUnits(each, 18)); }
-    catch (e) { log('J2 gagal', u, e.reason || e.message); sisa.push(u); }
+
+// kredit banyak peserta sekaligus (kreditBatch, dikelompokkan per jalur, maks BATCH per transaksi).
+// items: [{user,j,amt,ref}]. Mengembalikan Set indeks yang GAGAL (akan diulang). Kelompok yang gagal dicoba satu per satu.
+const BATCH = 25;
+async function krBatch(items) {
+  const gagal = new Set(); const todo = []; const lihat = new Set();
+  for (let i = 0; i < items.length; i++) {
+    if (lihat.has(items[i].ref)) continue; lihat.add(items[i].ref);   // ref kembar dalam satu daftar: cukup sekali
+    try { if (await jalur.refDipakai(items[i].ref)) continue; } catch (e) {}
+    todo.push(i);
   }
+  const grup = {};
+  for (const i of todo) (grup[items[i].j] = grup[items[i].j] || []).push(i);
+  for (const j of Object.keys(grup)) {
+    for (let s = 0; s < grup[j].length; s += BATCH) {
+      const idx = grup[j].slice(s, s + BATCH);
+      let okBatch = false;
+      if (idx.length > 1) {
+        try {
+          await send(jalur.kreditBatch(idx.map((i) => items[i].user), Number(j), idx.map((i) => items[i].amt), idx.map((i) => items[i].ref)));
+          okBatch = true; log('batch jalur', j, idx.length, 'peserta');
+        } catch (e) { log('batch gagal, coba satu-satu', j, idx.length, e.reason || e.message); }
+      }
+      if (okBatch) continue;
+      for (const i of idx) {
+        const it = items[i];
+        try { await send(jalur.kredit(it.user, it.j, it.amt, it.ref)); }
+        catch (e) { log('kredit gagal jalur', it.j, it.user, e.reason || e.message); gagal.add(i); }
+      }
+    }
+  }
+  return gagal;
+}
+
+async function kirimJ2(today) {
+  const P = S.j2Plan; const each = b(P.each);
+  const items = P.sisa.map((u) => ({ user: u, j: 2, amt: each, ref: ethers.utils.id('J2:' + P.day + ':' + u) }));
+  const g = await krBatch(items);
+  const sisa = [];
+  items.forEach((it, i) => { if (g.has(i)) sisa.push(it.user); else log('J2', it.user, ethers.utils.formatUnits(each, 18)); });
   P.sisa = sisa;
   if (!sisa.length) { S.lastJ2 = today; log('J2 selesai hari', P.day); }
   else if (++P.coba >= 720) { S.lastJ2 = today; log('J2 menyerah', sisa.length, 'peserta'); }

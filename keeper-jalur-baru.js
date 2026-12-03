@@ -24,6 +24,7 @@ const LOOP_MS = 60 * 1000;   // siklus tiap 1 menit
 
 const ABI_JALUR = [
   'function kredit(address user,uint8 jalur,uint256 jumlah,bytes32 ref)',
+  'function kreditBatch(address[] users,uint8 jalur,uint256[] jumlah,bytes32[] refs)',
   'function proses(uint8 jalur,address[] users,uint256[] tokenLama,uint256 tokenLamaPerBaru)',
   'function setHarga(uint256 usdtPerIndc)',
   'function setMaxHarian(uint8 jalur,uint256 v)',
@@ -128,6 +129,40 @@ async function kr(user, j, amt, ref) {
   catch (e) { log('kredit gagal jalur', j, user, e.reason || e.message); return false; }
 }
 
+
+// kredit banyak peserta sekaligus (kreditBatch, dikelompokkan per jalur, maks BATCH per transaksi).
+// items: [{user,j,amt,ref}]. Mengembalikan Set indeks yang GAGAL (akan diulang). Kelompok yang gagal dicoba satu per satu.
+const BATCH = 25;
+async function krBatch(items) {
+  const gagal = new Set(); const todo = []; const lihat = new Set();
+  for (let i = 0; i < items.length; i++) {
+    if (lihat.has(items[i].ref)) continue; lihat.add(items[i].ref);   // ref kembar dalam satu daftar: cukup sekali
+    try { if (await jalur.refDipakai(items[i].ref)) continue; } catch (e) {}
+    todo.push(i);
+  }
+  const grup = {};
+  for (const i of todo) (grup[items[i].j] = grup[items[i].j] || []).push(i);
+  for (const j of Object.keys(grup)) {
+    for (let s = 0; s < grup[j].length; s += BATCH) {
+      const idx = grup[j].slice(s, s + BATCH);
+      let okBatch = false;
+      if (idx.length > 1) {
+        try {
+          await send(jalur.kreditBatch(idx.map((i) => items[i].user), Number(j), idx.map((i) => items[i].amt), idx.map((i) => items[i].ref)));
+          okBatch = true; log('batch jalur', j, idx.length, 'peserta');
+        } catch (e) { log('batch gagal, coba satu-satu', j, idx.length, e.reason || e.message); }
+      }
+      if (okBatch) continue;
+      for (const i of idx) {
+        const it = items[i];
+        try { await send(jalur.kredit(it.user, it.j, it.amt, it.ref)); }
+        catch (e) { log('kredit gagal jalur', it.j, it.user, e.reason || e.message); gagal.add(i); }
+      }
+    }
+  }
+  return gagal;
+}
+
 // kredit jalur 3 (stake sendiri) dan jalur 1 (upline) untuk satu stake. true bila semuanya beres
 async function kreditStake(id, user, usdt, price) {
   let ok = true;
@@ -150,9 +185,9 @@ async function kreditStake(id, user, usdt, price) {
     if (ikut.length) {
       const total = usdtToIndc(usdt.mul(pct).div(BPS), price);
       const each = total.div(ikut.length);
-      for (const up of ikut) {
-        if (await kr(up, 1, each, ethers.utils.id('J1:' + id + ':' + up))) log('J1', up, ethers.utils.formatUnits(each, 18)); else ok = false;
-      }
+      const items = ikut.map((up) => ({ user: up, j: 1, amt: each, ref: ethers.utils.id('J1:' + id + ':' + up) }));
+      const g = await krBatch(items);
+      items.forEach((it, i) => { if (g.has(i)) ok = false; else log('J1', it.user, ethers.utils.formatUnits(each, 18)); });
     }
   }
   return ok;
@@ -204,7 +239,7 @@ async function tenorHarian(today) {
   const price = await jalur.hargaRef();
   if (price.isZero() || !(await jalur.aktif(3))) return;
   const now = Math.floor(Date.now() / 1000);
-  const sisa = [];
+  const sisa = []; const items = []; const ids = [];
   for (const id of S.tenorSisa) {
     const st = S.stakes[id]; if (!st) continue;
     if (now > st.lockEnd) continue;                                   // masa kunci habis
@@ -213,8 +248,10 @@ async function tenorHarian(today) {
     const bps = await jalur.param(3, key(st.tenor || 'tenor3'));      // bps per hari dari modal
     if (bps.isZero()) continue;
     const amt = usdtToIndc(b(st.usdt).mul(bps).div(BPS), price);
-    if (!(await kr(st.user, 3, amt, ethers.utils.id('J3T:' + id + ':' + today)))) sisa.push(id);
+    items.push({ user: st.user, j: 3, amt, ref: ethers.utils.id('J3T:' + id + ':' + today) }); ids.push(id);
   }
+  const g = await krBatch(items);
+  ids.forEach((id, i) => { if (g.has(i)) sisa.push(id); });
   S.tenorSisa = sisa;
   if (!sisa.length) { S.lastTenor = today; log('tenor harian selesai', today); }
   else if (++S.tenorCoba >= 720) { S.lastTenor = today; log('tenor menyerah', sisa.join(',')); }
