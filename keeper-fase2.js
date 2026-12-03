@@ -30,6 +30,7 @@ const JAM_HITUNG = 10 * 60;       // jalan setelah 00:10 WIB (keeper fase 1 jala
 
 const ABI_JALUR = [
   'function kredit(address user,uint8 jalur,uint256 jumlah,bytes32 ref)',
+  'function refDipakai(bytes32) view returns (bool)',
   'function hak(address) view returns (uint256)',
   'function hargaRef() view returns (uint256)',
   'function aktif(uint256) view returns (bool)',
@@ -63,7 +64,7 @@ const ikutC = new ethers.Contract(IKUT, ABI_IKUT, provider);
 const aturan = require('./keeper-aturan.js')({ provider, jalur, stateFile: process.env.STATE_IKUT || './ikut-state.json', log, bacaSaja: true });
 
 // ---------- state ----------
-let S = { lastPair: 0, net: {}, lastJ2: 0 };
+let S = { lastPair: 0, net: {}, lastJ2: 0, j2Plan: null };
 function load() { try { S = Object.assign(S, JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))); } catch (e) {} }
 function save() { fs.writeFileSync(STATE_FILE, JSON.stringify(S)); }
 
@@ -96,9 +97,24 @@ async function scanSwap(head) {
 }
 
 // ---------- Jalur 2: dihitung sekali per hari ----------
+// kirim kredit J2 ke peserta yang belum menerima; yang gagal (mis. gas habis) diulang di siklus berikutnya
+async function kirimJ2(today) {
+  const P = S.j2Plan; const each = b(P.each); const sisa = [];
+  for (const u of P.sisa) {
+    const ref = ethers.utils.id('J2:' + P.day + ':' + u);
+    try { if (await jalur.refDipakai(ref)) continue; } catch (e) {}
+    try { await send(jalur.kredit(u, 2, each, ref)); log('J2', u, ethers.utils.formatUnits(each, 18)); }
+    catch (e) { log('J2 gagal', u, e.reason || e.message); sisa.push(u); }
+  }
+  P.sisa = sisa;
+  if (!sisa.length) { S.lastJ2 = today; log('J2 selesai hari', P.day); }
+  else if (++P.coba >= 720) { S.lastJ2 = today; log('J2 menyerah', sisa.length, 'peserta'); }
+}
+
 async function hitungJ2(today) {
   if (S.lastJ2 === today) return;
   const day = today - 1;
+  if (S.j2Plan && S.j2Plan.day === day && S.j2Plan.sisa.length) { await kirimJ2(today); return; }
   if (!(await jalur.aktif(2))) { log('J2 mati, dilewati'); S.lastJ2 = today; return; }
   const net = b(S.net[String(day)] || 0);
   const persen = await jalur.param(2, key('persen'));
@@ -123,11 +139,8 @@ async function hitungJ2(today) {
   const totalIndc = totalUsdt.mul(E18).div(price);
   const each = totalIndc.div(layak.length);
   log('J2 hari', day, 'net USDT', ethers.utils.formatUnits(net, 18), '| dibuka', ethers.utils.formatUnits(totalIndc, 18), 'INDC | peserta', layak.length);
-  for (const u of layak) {
-    try { await send(jalur.kredit(u, 2, each, ethers.utils.id('J2:' + day + ':' + u))); log('J2', u, ethers.utils.formatUnits(each, 18)); }
-    catch (e) { log('J2 gagal', u, e.reason || e.message); }
-  }
-  S.lastJ2 = today;
+  S.j2Plan = { day, each: each.toString(), sisa: layak, coba: 0 };
+  await kirimJ2(today);
 }
 
 async function siklus() {
