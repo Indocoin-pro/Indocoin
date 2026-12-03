@@ -28,6 +28,7 @@ const ABI_JALUR = [
   'function setHarga(uint256 usdtPerIndc)',
   'function setMaxHarian(uint8 jalur,uint256 v)',
   'function hak(address) view returns (uint256)',
+  'function refDipakai(bytes32) view returns (bool)',
   'function hargaRef() view returns (uint256)',
   'function aktif(uint256) view returns (bool)',
   'function param(uint8,bytes32) view returns (uint256)',
@@ -75,7 +76,7 @@ const ikutC = new ethers.Contract(IKUT, ABI_IKUT, provider);
 const aturan = require('./keeper-aturan.js')({ provider, jalur, stateFile: process.env.STATE_IKUT || './ikut-state.json', log });
 
 // ---------- state ----------
-let S = { lastStake: 0, lastPair: 0, lastAntre: 0, stakes: {}, pending6: [], antre: {}, samples: [], lastDaily: 0, lastTenor: 0 };
+let S = { lastStake: 0, lastPair: 0, lastAntre: 0, stakes: {}, pending6: [], antre: {}, samples: [], lastDaily: 0, lastTenor: 0, ulang: {}, tenorSisa: [], tenorHari: 0, tenorCoba: 0, bnbCek: 0 };
 function load() { try { S = Object.assign(S, JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))); } catch (e) {} }
 function save() { fs.writeFileSync(STATE_FILE, JSON.stringify(S)); }
 
@@ -120,6 +121,57 @@ async function pushHarga() {
 }
 const usdtToIndc = (usdt, price) => usdt.mul(E18).div(price);
 
+// kirim kredit; bila ref sudah dipakai dianggap beres. true = beres, false = gagal (akan diulang)
+async function kr(user, j, amt, ref) {
+  try { if (await jalur.refDipakai(ref)) return true; } catch (e) {}
+  try { await send(jalur.kredit(user, j, amt, ref)); return true; }
+  catch (e) { log('kredit gagal jalur', j, user, e.reason || e.message); return false; }
+}
+
+// kredit jalur 3 (stake sendiri) dan jalur 1 (upline) untuk satu stake. true bila semuanya beres
+async function kreditStake(id, user, usdt, price) {
+  let ok = true;
+  if ((await jalur.aktif(3)) && (await aturan.layak(3, user))) {
+    const pct = await jalur.param(3, key('persen'));
+    const amt = usdtToIndc(usdt.mul(pct).div(BPS), price);
+    if (await kr(user, 3, amt, ethers.utils.id('J3:' + id))) log('J3', user, ethers.utils.formatUnits(amt, 18)); else ok = false;
+  }
+  if (await jalur.aktif(1)) {
+    const pct = await jalur.param(1, key('persen'));
+    const maks = (await jalur.param(1, key('maksUpline'))).toNumber() || 10;
+    let cur = user; const ikut = [];
+    for (let lvl = 0; lvl < maks; lvl++) {
+      const info = await referral.getUserInfo(cur);
+      const up = info.upline;
+      if (!up || up === ethers.constants.AddressZero) break;
+      if ((await jalur.hak(up)).gt(0) && (await aturan.layak(1, up))) ikut.push(up);
+      cur = up;
+    }
+    if (ikut.length) {
+      const total = usdtToIndc(usdt.mul(pct).div(BPS), price);
+      const each = total.div(ikut.length);
+      for (const up of ikut) {
+        if (await kr(up, 1, each, ethers.utils.id('J1:' + id + ':' + up))) log('J1', up, ethers.utils.formatUnits(each, 18)); else ok = false;
+      }
+    }
+  }
+  return ok;
+}
+
+// ulangi kredit stake yang gagal (mis. gas habis); menyerah setelah 720 percobaan (~12 jam)
+async function ulangKredit() {
+  const ids = Object.keys(S.ulang);
+  if (!ids.length) return;
+  const price = await jalur.hargaRef(); if (price.isZero()) return;
+  for (const id of ids) {
+    const st = S.stakes[id]; if (!st) { delete S.ulang[id]; continue; }
+    let ok = false;
+    try { ok = await kreditStake(id, st.user, b(st.usdt), price); } catch (e) {}
+    if (ok) { delete S.ulang[id]; log('kredit ulang berhasil stake', id); }
+    else if (++S.ulang[id] >= 720) { delete S.ulang[id]; log('kredit stake menyerah', id); }
+  }
+}
+
 // ---------- jalur 1 & 3: baca event stake ----------
 async function scanStakes(head) {
   if (!S.lastStake) S.lastStake = head - 5;
@@ -138,36 +190,9 @@ async function scanStakes(head) {
     } catch (e) { log('getStake gagal', id.toString(), e.message); }
     S.stakes[id.toString()] = { user, usdt: usdt.toString(), start: blk.timestamp, tenor, lockEnd };
     if (price.isZero()) { log('hargaRef kosong, lewati kredit stake', id.toString()); continue; }
-    try {
-      // jalur 3: stake sendiri
-      if ((await jalur.aktif(3)) && (await aturan.layak(3, user))) {
-        const pct = await jalur.param(3, key('persen'));
-        const amt = usdtToIndc(usdt.mul(pct).div(BPS), price);
-        await send(jalur.kredit(user, 3, amt, ethers.utils.id('J3:' + id.toString())));
-        log('J3', user, ethers.utils.formatUnits(amt, 18));
-      }
-      // jalur 1: stake tim — 10% dibagi rata ke upline yang ikut (hak > 0), maks 10
-      if (await jalur.aktif(1)) {
-        const pct = await jalur.param(1, key('persen'));
-        const maks = (await jalur.param(1, key('maksUpline'))).toNumber() || 10;
-        let cur = user; const ikut = [];
-        for (let lvl = 0; lvl < maks; lvl++) {
-          const info = await referral.getUserInfo(cur);
-          const up = info.upline;
-          if (!up || up === ethers.constants.AddressZero) break;
-          if ((await jalur.hak(up)).gt(0) && (await aturan.layak(1, up))) ikut.push(up);
-          cur = up;
-        }
-        if (ikut.length) {
-          const total = usdtToIndc(usdt.mul(pct).div(BPS), price);
-          const each = total.div(ikut.length);
-          for (const up of ikut) {
-            await send(jalur.kredit(up, 1, each, ethers.utils.id('J1:' + id.toString() + ':' + up)));
-            log('J1', up, ethers.utils.formatUnits(each, 18));
-          }
-        }
-      }
-    } catch (e) { log('gagal kredit stake', id.toString(), e.reason || e.message); }
+    let ok = false;
+    try { ok = await kreditStake(id.toString(), user, usdt, price); } catch (e) { log('gagal kredit stake', id.toString(), e.reason || e.message); }
+    if (!ok) S.ulang[id.toString()] = 0;
   }
   S.lastStake = head;
 }
@@ -175,19 +200,24 @@ async function scanStakes(head) {
 // tenor harian jalur 3 (bps per hari dari modal, selama masa kunci)
 async function tenorHarian(today) {
   if (S.lastTenor === today) return;
+  if (S.tenorHari !== today) { S.tenorHari = today; S.tenorSisa = Object.keys(S.stakes); S.tenorCoba = 0; }
   const price = await jalur.hargaRef();
   if (price.isZero() || !(await jalur.aktif(3))) return;
   const now = Math.floor(Date.now() / 1000);
-  for (const [id, st] of Object.entries(S.stakes)) {
+  const sisa = [];
+  for (const id of S.tenorSisa) {
+    const st = S.stakes[id]; if (!st) continue;
     if (now > st.lockEnd) continue;                                   // masa kunci habis
     if (!(await aturan.layak(3, st.user))) continue;                    // belum/tidak ikut Jalur 3
     try { const cur = await staking.getStake(id); if (cur.principalPaid || cur.closedEmergency) continue; } catch (e) {}
     const bps = await jalur.param(3, key(st.tenor || 'tenor3'));      // bps per hari dari modal
     if (bps.isZero()) continue;
     const amt = usdtToIndc(b(st.usdt).mul(bps).div(BPS), price);
-    try { await send(jalur.kredit(st.user, 3, amt, ethers.utils.id('J3T:' + id + ':' + today))); } catch (e) { log('tenor gagal', id, e.reason || e.message); }
+    if (!(await kr(st.user, 3, amt, ethers.utils.id('J3T:' + id + ':' + today)))) sisa.push(id);
   }
-  S.lastTenor = today;
+  S.tenorSisa = sisa;
+  if (!sisa.length) { S.lastTenor = today; log('tenor harian selesai', today); }
+  else if (++S.tenorCoba >= 720) { S.lastTenor = today; log('tenor menyerah', sisa.join(',')); }
 }
 
 // ---------- jalur 6: beli di PancakeSwap, tahan 3 hari ----------
@@ -307,7 +337,6 @@ async function harian(today) {
   const { price, usdtSide } = await spot();
   const p = (await jalur.hargaRef()); const pp = p.isZero() ? price : p;
   for (const j of [5, 10, 11]) await prosesTukar(j, pp, usdtSide);
-  await tenorHarian(today);
   S.lastDaily = today;
   log('harian selesai', today);
 }
@@ -320,11 +349,16 @@ async function siklus() {
   await scanPair(head);
   await scanAntre(head);
   await cairkan6();
+  await ulangKredit();
+  if (Date.now() - (S.bnbCek || 0) > 3600e3) {
+    S.bnbCek = Date.now();
+    try { const bal = await provider.getBalance(wallet.address); if (bal.lt(ethers.utils.parseEther('0.005'))) log('PERINGATAN: BNB keeper rendah', ethers.utils.formatEther(bal)); } catch (e) {}
+  }
   const nowS = Math.floor(Date.now() / 1000);
   const today = wibDay(nowS);
   // jalankan setelah 00:02 WIB
   const detikHariIni = (nowS + 7 * 3600) % 86400;
-  if (detikHariIni >= 120) await harian(today);
+  if (detikHariIni >= 120) { await harian(today); await tenorHarian(today); }
   save();
 }
 
