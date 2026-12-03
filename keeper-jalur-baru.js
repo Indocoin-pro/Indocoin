@@ -306,6 +306,23 @@ async function scanAntre(head) {
   }
   S.lastAntre = head;
 }
+
+// ---------- batas Jalur 11 setara rupiah ----------
+const BATAS_RP_J11 = Number(process.env.BATAS_RP_J11 || 20000);   // maks nilai tukar per akun (rupiah)
+const KURS_CADANGAN = Number(process.env.KURS_CADANGAN || 17500); // rupiah per 1 USDT bila Indodax tak terbaca
+const PROXY_INDODAX = process.env.INDODAX_PROXY || 'http://127.0.0.1:3010';
+async function kursUsdtIdr() {
+  try {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 8000);
+    const r = await fetch(PROXY_INDODAX + '/indodax/api/summaries', { signal: ctl.signal }); clearTimeout(tm);
+    const j = await r.json();
+    const t = (j.tickers && (j.tickers.usdt_idr || j.tickers.usdtidr)) || null;
+    const k = t ? Number(t.last) : 0;
+    if (k > 10000 && k < 30000) return { kurs: k, sumber: 'indodax' };      // pagar kewajaran
+  } catch (e) {}
+  return { kurs: KURS_CADANGAN, sumber: 'cadangan' };
+}
+
 async function prosesTukar(j, price, poolUsdt) {
   if (!(await jalur.aktif(j))) return;
   const jangkar = await jalur.param(j, key('jangkar'));            // nilai token lama (USD, 1e18). Mis. 0,02 = 2e16
@@ -317,7 +334,15 @@ async function prosesTukar(j, price, poolUsdt) {
 
   const jeda = (await jalur.jedaHari(j)).toNumber() * 86400;
   const slot = (await jalur.maxSlot(j)).toNumber();
-  const cap = await jalur.maxPerOrang(j);
+  let cap = await jalur.maxPerOrang(j);
+  if (j === 11 && BATAS_RP_J11 > 0 && !price.isZero()) {
+    // batas = Rp20.000 -> USDT -> INDC (pakai harga acuan kontrak); tidak boleh melebihi batas kontrak
+    const { kurs, sumber } = await kursUsdtIdr();
+    const usdt = ethers.utils.parseUnits((BATAS_RP_J11 / kurs).toFixed(6), 18);
+    const dinamis = usdtToIndc(usdt, price);
+    if (cap.isZero() || dinamis.lt(cap)) cap = dinamis;
+    log('batas jalur 11:', ethers.utils.formatUnits(cap, 18), 'INDC per akun (Rp' + BATAS_RP_J11 + ', kurs', kurs, sumber + ')');
+  }
   const now = Math.floor(Date.now() / 1000);
 
   // kandidat: sudah antre, masih punya saldo antre, lewat jeda
