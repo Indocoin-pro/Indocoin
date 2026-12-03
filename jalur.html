@@ -235,8 +235,9 @@ const PARAM = [
   [8,'persen','pct','Persen dari USDT yang disuplai'],[8,'hari','int','Lama bertahan (hari)'],
   [9,'persen','pct','Persen dari nilai penjualan'],
   [10,'jangkar','usdt','Harga jangkar (USDT per INDC)'],
+  [11,'batasRp','int','Batas tukar per akun (rupiah)'],
 ];
-const DEMO_PARAM = {'1persen':1000n,'1maksUpline':10n,'2persen':1000n,'2slot':100n,'3persen':300n,'3tenor3':3n,'3tenor6':5n,'3tenor12':8n,'4persen':2500n,'5persenPool':100n,'5jangkar':20000000000000000n,'6persen':500n,'6hari':3n,'8persen':500n,'8hari':30n,'9persen':1000n,'10jangkar':33333333333333333n};
+const DEMO_PARAM = {'1persen':1000n,'1maksUpline':10n,'2persen':1000n,'2slot':100n,'3persen':300n,'3tenor3':3n,'3tenor6':5n,'3tenor12':8n,'4persen':2500n,'5persenPool':100n,'5jangkar':20000000000000000n,'6persen':500n,'6hari':3n,'8persen':500n,'8hari':30n,'9persen':1000n,'10jangkar':33333333333333333n,'11batasRp':20000n};
 const key32 = (s) => ethers.utils.formatBytes32String(s);
 
 let ri, wi, provRead, rc, wc, signer, me = null, isOwner = false;
@@ -377,10 +378,11 @@ const usd = (v) => '$' + fmt(BigInt(v), 18, 4);
 const mTukar = (j) => M.t[j] || { slot: 0n, max: 0n, jeda: 0n, tetap: 0n, min: 0n };
 
 // batas Jalur 11: setara Rp20.000 per akun (kurs acuan 18.500), tidak boleh melebihi batas kontrak
-const KURS_UI = 18500n, BATAS_RP11 = 20000n;
+const KURS_UI = 18500n;
+const batasRp11 = () => { const v = M.p['11batasRp']; return v && v > 0n ? v : 20000n; };   // bisa diatur di Panel Dev
 function batas11() {
   const t = mTukar(11); let b = t.max;
-  if (M.hr > 0n) { const dyn = (BATAS_RP11 * TEN(18) / KURS_UI) * TEN(18) / M.hr; if (b === 0n || dyn < b) b = dyn; }
+  if (M.hr > 0n) { const dyn = (batasRp11() * TEN(18) / KURS_UI) * TEN(18) / M.hr; if (b === 0n || dyn < b) b = dyn; }
   return b;
 }
 function cekBatas11(el) {
@@ -388,7 +390,7 @@ function cekBatas11(el) {
   const x = parseFloat(el.value); const b = Math.floor(Number(batas11()) / 1e16) / 100;
   const lebih = isFinite(x) && x > b;
   w.style.display = lebih ? 'block' : 'none';
-  if (lebih) w.innerHTML = '⚠ Melebihi batas. Batas hari ini <b>' + b.toLocaleString('id-ID', { maximumFractionDigits: 2 }) + ' INDC</b>. Kelebihannya tidak akan diproses.';
+  if (lebih) w.innerHTML = '⚠ Melebihi batas maksimal hari ini. Kelebihannya tidak akan diproses.';
 }
 function rasioTeks(j) {
   if (j === 11) return '1 : 1';
@@ -406,7 +408,7 @@ const DESK = {
   8: () => `Segera hadir.`,
   9: () => `Segera hadir.`,
   10: () => { const t = mTukar(10); return `Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil, dengan cepat. Batasnya <b>${fmt(t.max, 18, 2)}</b> INDC per orang dan <b>${fmt(t.slot, 0)}</b> akun per hari. Bisa ikut lagi setelah <b>${fmt(t.jeda, 0)}</b> hari.`; },
-  11: () => { const t = mTukar(11); return `Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil, dengan santai, 1 : 1. Batasnya <b>${fmt(batas11(), 18, 2)}</b> INDC per orang hari ini dan <b>${fmt(t.slot, 0)}</b> akun per hari. Bisa ikut lagi setelah <b>${fmt(t.jeda, 0)}</b> hari.`; },
+  11: () => { const t = mTukar(11); return `Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil, dengan santai, 1 : 1. Batas tukar per orang ditetapkan setiap hari, dengan kuota <b>${fmt(t.slot, 0)}</b> akun per hari. Bisa ikut lagi setelah <b>${fmt(t.jeda, 0)}</b> hari.`; },
 };
 const SEGERA = [4, 8, 9];
 const KET_MATI = { 9: 'SEGERA', 4: 'SEGERA', 8: 'SEGERA' };
@@ -418,9 +420,8 @@ function mRender() {
     let aksi = '';
     if (TUKAR.includes(j)) {
       const a = M.antri[j] || 0n;
-      aksi = `<div class="ac"><div class="info">Antrean Anda: <b>${fmt(a, 9, 2)}</b> INDC. Diproses otomatis setiap hari setelah 00:00 WIB.</div>
-        ${j === 11 ? `<div class="info">Batas hari ini: <b>${fmt(batas11(), 18, 2)}</b> INDC per akun.</div>` : ''}
-        <div class="mini"><input id="aq${j}" type="number" inputmode="decimal" placeholder="jumlah INDC"${j === 11 ? ' oninput="cekBatas11(this)"' : ''}><button onclick="mAntre(${j})">ANTRE</button></div>
+      aksi = `<div class="ac"><div class="info">${j === 11 ? 'Kuota ditingkatkan bertahap seiring likuiditas yang makin kuat.' : `Antrean Anda: <b>${fmt(a, 9, 2)}</b> INDC. Diproses otomatis setiap hari setelah 00:00 WIB.`}</div>
+        <div class="mini"><input id="aq${j}" type="number" inputmode="decimal" placeholder="${j === 11 ? 'Hari ini maksimal ' + fmt(batas11(), 18, 2) + ' INDC' : 'jumlah INDC'}"${j === 11 ? ' oninput="cekBatas11(this)"' : ''}><button onclick="mAntre(${j})">ANTRE</button></div>
         ${j === 11 ? `<div id="warn11" style="display:none;margin-top:6px;padding:8px 10px;border-radius:10px;background:#fdecea;border:1.5px solid #e53935;color:#b71c1c;font-size:12px;font-weight:700;line-height:1.4;"></div>` : ''}
         ${a > 0n ? `<div class="mini"><button class="g" style="flex:1;padding:9px" onclick="mBatal(${j})">BATALKAN ANTREAN</button></div>` : ''}</div>`;
     }

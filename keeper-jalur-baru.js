@@ -338,10 +338,12 @@ async function prosesTukar(j, price, poolUsdt) {
   if (j === 11 && BATAS_RP_J11 > 0 && !price.isZero()) {
     // batas = Rp20.000 -> USDT -> INDC (pakai harga acuan kontrak); tidak boleh melebihi batas kontrak
     const { kurs, sumber } = await kursUsdtIdr();
-    const usdt = ethers.utils.parseUnits((BATAS_RP_J11 / kurs).toFixed(6), 18);
+    let batasRp = BATAS_RP_J11;                                       // bisa diatur di Panel Dev (param 'batasRp' jalur 11)
+    try { const pr = (await jalur.param(11, key('batasRp'))).toNumber(); if (pr > 0) batasRp = pr; } catch (e) {}
+    const usdt = ethers.utils.parseUnits((batasRp / kurs).toFixed(6), 18);
     const dinamis = usdtToIndc(usdt, price);
     if (cap.isZero() || dinamis.lt(cap)) cap = dinamis;
-    log('batas jalur 11:', ethers.utils.formatUnits(cap, 18), 'INDC per akun (Rp' + BATAS_RP_J11 + ', kurs', kurs, sumber + ')');
+    log('batas jalur 11:', ethers.utils.formatUnits(cap, 18), 'INDC per akun (Rp' + batasRp + ', kurs', kurs, sumber + ')');
   }
   const now = Math.floor(Date.now() / 1000);
 
