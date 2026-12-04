@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>INDOCOIN Multisender</title>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+  :root{--navy:#0b1f4b;--green:#12a150;--bg:#f4f6fb;--line:#dbe1ee;--red:#d92d20;--mut:#5b6785}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);font-family:'Manrope',system-ui,sans-serif;color:var(--navy);font-size:15px}
+  header{background:var(--navy);color:#fff;padding:18px 16px}
+  header h1{margin:0;font-size:20px;font-weight:800}
+  header p{margin:4px 0 0;font-size:13px;opacity:.8}
+  main{max-width:560px;margin:0 auto;padding:14px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+  label{display:block;font-size:13px;font-weight:600;margin:10px 0 5px}
+  label:first-child{margin-top:0}
+  input,textarea{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px;font:inherit;font-size:14px;color:var(--navy);background:#fff}
+  textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+  button{width:100%;border:0;border-radius:10px;padding:13px;font:inherit;font-weight:800;font-size:15px;cursor:pointer;margin-top:10px}
+  .pri{background:var(--green);color:#fff}
+  .sec{background:var(--navy);color:#fff}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .tabs{display:flex;gap:8px}
+  .tab{flex:1;margin:0;padding:10px;background:#eef1f8;color:var(--navy);font-size:13px}
+  .tab.on{background:var(--navy);color:#fff}
+  .row{display:flex;justify-content:space-between;font-size:13px;padding:5px 0;border-bottom:1px dashed var(--line)}
+  .row:last-child{border:0}
+  .mut{color:var(--mut);font-size:12px}
+  .warn{color:var(--red);font-size:13px;font-weight:600;margin-top:8px}
+  .ok{color:var(--green);font-weight:600}
+  #log{font-size:12px;line-height:1.6;word-break:break-all}
+  #log a{color:var(--green)}
+  .addr{font-family:ui-monospace,Menlo,monospace;font-size:11px;word-break:break-all}
+</style>
+</head>
+<body>
+<header>
+  <h1>Multisender</h1>
+  <p>Kirim token ke banyak wallet dalam satu transaksi</p>
+</header>
+<main>
+
+<div class="card">
+  <button class="sec" id="btnConnect" style="margin-top:0">Hubungkan Wallet</button>
+  <div id="walletInfo" class="mut" style="margin-top:8px"></div>
+</div>
+
+<div class="card">
+  <label>Alamat token</label>
+  <input id="token" value="0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41" spellcheck="false">
+  <div id="tokInfo" class="mut" style="margin-top:6px"></div>
+
+  <label>Mode kirim</label>
+  <div class="tabs">
+    <button class="tab on" id="tabSama">Jumlah sama</button>
+    <button class="tab" id="tabBeda">Jumlah beda</button>
+  </div>
+
+  <div id="boxSama">
+    <label>Jumlah per wallet</label>
+    <input id="amount" type="text" inputmode="decimal" placeholder="contoh: 100">
+  </div>
+
+  <label id="lblList">Daftar wallet (pisahkan dengan spasi, koma, atau baris baru)</label>
+  <textarea id="list" placeholder="0x...&#10;0x..." spellcheck="false"></textarea>
+  <div class="mut" id="hintBeda" style="display:none;margin-top:6px">Satu baris per wallet: <b>alamat jumlah</b> (contoh: 0xabc... 50)</div>
+</div>
+
+<div class="card">
+  <div class="row"><span>Wallet valid</span><b id="sN">0</b></div>
+  <div class="row"><span>Alamat dobel/tidak valid</span><b id="sBad">0</b></div>
+  <div class="row"><span>Total token</span><b id="sTot">0</b></div>
+  <div class="row"><span>Saldo wallet</span><b id="sBal">-</b></div>
+  <div class="row"><span>Izin (approve) saat ini</span><b id="sAllow">-</b></div>
+  <div class="row"><span>Jumlah transaksi</span><b id="sTx">0</b></div>
+  <div id="warn" class="warn"></div>
+  <button class="sec" id="btnApprove" disabled>1. Approve token</button>
+  <button class="pri" id="btnSend" disabled>2. Kirim sekarang</button>
+</div>
+
+<div class="card">
+  <div class="mut">Kontrak multisender:</div>
+  <div class="addr">0x31d07F762281B5d9251Cc6F31A20C6a8801E2ccC</div>
+  <div id="log" style="margin-top:10px"></div>
+</div>
+
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<script>
+const MULTI = "0x31d07F762281B5d9251Cc6F31A20C6a8801E2ccC";
+const BATCH = 100; // maksimal wallet per transaksi
+const MULTI_ABI = [
+  "function kirimSama(address token,address[] penerima,uint256 amount)",
+  "function kirimBeda(address token,address[] penerima,uint256[] amounts)",
+  "function owner() view returns (address)"
+];
+const ERC20_ABI = [
+  "function symbol() view returns (string)",
+  "function decimals() view returns (uint8)",
+  "function balanceOf(address) view returns (uint256)",
+  "function allowance(address,address) view returns (uint256)",
+  "function approve(address,uint256) returns (bool)"
+];
+
+const $ = id => document.getElementById(id);
+let provider, signer, me, tokenC, dec = 18, sym = "INDC", mode = "sama";
+let parsed = { addrs: [], amts: [], bad: 0, total: 0n };
+let balance = 0n, allowance = 0n;
+
+function log(html){ $("log").innerHTML = html + "<br>" + $("log").innerHTML; }
+function fmt(v){ try { return Number(ethers.formatUnits(v, dec)).toLocaleString("id-ID", {maximumFractionDigits: 6}); } catch(e){ return "-"; } }
+
+async function connect(){
+  if(!window.ethereum){ alert("Buka halaman ini di browser wallet (TokenPocket / MetaMask / Trust Wallet)."); return; }
+  provider = new ethers.BrowserProvider(window.ethereum);
+  await provider.send("eth_requestAccounts", []);
+  const net = await provider.getNetwork();
+  if(net.chainId !== 56n){
+    try { await provider.send("wallet_switchEthereumChain", [{chainId: "0x38"}]); }
+    catch(e){ alert("Pindah ke jaringan BNB Smart Chain dulu."); return; }
+    provider = new ethers.BrowserProvider(window.ethereum);
+  }
+  signer = await provider.getSigner();
+  me = await signer.getAddress();
+  const multi = new ethers.Contract(MULTI, MULTI_ABI, provider);
+  let own = "";
+  try { own = await multi.owner(); } catch(e){}
+  const isOwner = own.toLowerCase() === me.toLowerCase();
+  $("walletInfo").innerHTML = "Terhubung: <span class='addr'>" + me + "</span><br>" +
+    (isOwner ? "<span class='ok'>Wallet ini owner kontrak</span>" : "<span style='color:var(--red);font-weight:600'>Bukan owner. Kirim akan ditolak kontrak.</span>");
+  $("btnConnect").textContent = "Terhubung";
+  await loadToken();
+}
+
+async function loadToken(){
+  if(!provider || !me) return;
+  try{
+    const addr = ethers.getAddress($("token").value.trim());
+    tokenC = new ethers.Contract(addr, ERC20_ABI, signer);
+    [sym, dec] = await Promise.all([tokenC.symbol(), tokenC.decimals()]);
+    dec = Number(dec);
+    [balance, allowance] = await Promise.all([tokenC.balanceOf(me), tokenC.allowance(me, MULTI)]);
+    $("tokInfo").textContent = sym + " · " + dec + " desimal";
+    $("sBal").textContent = fmt(balance) + " " + sym;
+    $("sAllow").textContent = fmt(allowance) + " " + sym;
+  }catch(e){
+    tokenC = null;
+    $("tokInfo").innerHTML = "<span style='color:var(--red)'>Alamat token tidak valid</span>";
+  }
+  recalc();
+}
+
+function parseList(){
+  const text = $("list").value;
+  const seen = new Set(), addrs = [], amts = [];
+  let bad = 0, total = 0n;
+  let fixed = null;
+  if(mode === "sama"){
+    try{ fixed = $("amount").value.trim() ? ethers.parseUnits($("amount").value.trim().replace(",", "."), dec) : null; }catch(e){ fixed = null; }
+  }
+  if(mode === "sama"){
+    for(const t of text.split(/[\s,;]+/).filter(Boolean)){
+      let a; try{ a = ethers.getAddress(t.toLowerCase()); }catch(e){ bad++; continue; }
+      if(seen.has(a)){ bad++; continue; }
+      seen.add(a); addrs.push(a);
+      if(fixed !== null){ amts.push(fixed); total += fixed; }
+    }
+  } else {
+    for(const line of text.split(/\n+/).map(s => s.trim()).filter(Boolean)){
+      const p = line.split(/[\s,;]+/);
+      let a, v;
+      try{ a = ethers.getAddress(p[0].toLowerCase()); v = ethers.parseUnits((p[1] || "").replace(",", "."), dec); }catch(e){ bad++; continue; }
+      if(seen.has(a) || v <= 0n){ bad++; continue; }
+      seen.add(a); addrs.push(a); amts.push(v); total += v;
+    }
+  }
+  parsed = { addrs, amts, bad, total, fixedOk: mode === "beda" || fixed !== null };
+}
+
+function recalc(){
+  parseList();
+  const n = parsed.addrs.length;
+  $("sN").textContent = n;
+  $("sBad").textContent = parsed.bad;
+  $("sTot").textContent = fmt(parsed.total) + " " + sym;
+  $("sTx").textContent = n ? Math.ceil(n / BATCH) : 0;
+  let w = "";
+  if(!tokenC) w = "";
+  else if(parsed.bad) w = "Ada " + parsed.bad + " baris tidak valid atau dobel, baris itu dilewati.";
+  if(tokenC && parsed.total > balance) w = "Saldo token tidak cukup untuk total ini.";
+  $("warn").textContent = w;
+  const ready = !!tokenC && n > 0 && parsed.fixedOk && parsed.total > 0n && parsed.total <= balance;
+  const needApprove = ready && allowance < parsed.total;
+  $("btnApprove").disabled = !(ready && needApprove);
+  $("btnSend").disabled = !(ready && !needApprove);
+}
+
+async function approve(){
+  try{
+    $("btnApprove").disabled = true;
+    log("Menunggu konfirmasi approve di wallet...");
+    const tx = await tokenC.approve(MULTI, parsed.total);
+    log("Approve dikirim: <a target='_blank' href='https://bscscan.com/tx/" + tx.hash + "'>" + tx.hash.slice(0,14) + "...</a>");
+    await tx.wait();
+    log("<span class='ok'>Approve berhasil.</span>");
+    await loadToken();
+  }catch(e){
+    log("<span style='color:var(--red)'>Approve gagal: " + (e.shortMessage || e.message) + "</span>");
+    recalc();
+  }
+}
+
+async function send(){
+  const multi = new ethers.Contract(MULTI, MULTI_ABI, signer);
+  const { addrs, amts } = parsed;
+  const parts = Math.ceil(addrs.length / BATCH);
+  if(!confirm("Kirim " + fmt(parsed.total) + " " + sym + " ke " + addrs.length + " wallet dalam " + parts + " transaksi?")) return;
+  $("btnSend").disabled = true;
+  try{
+    for(let i = 0; i < parts; i++){
+      const a = addrs.slice(i * BATCH, (i + 1) * BATCH);
+      const v = amts.slice(i * BATCH, (i + 1) * BATCH);
+      log("Transaksi " + (i + 1) + "/" + parts + ": menunggu konfirmasi wallet...");
+      const tx = mode === "sama"
+        ? await multi.kirimSama(tokenC.target, a, v[0])
+        : await multi.kirimBeda(tokenC.target, a, v);
+      log("Terkirim: <a target='_blank' href='https://bscscan.com/tx/" + tx.hash + "'>" + tx.hash.slice(0,14) + "...</a>");
+      await tx.wait();
+      log("<span class='ok'>Transaksi " + (i + 1) + "/" + parts + " sukses (" + a.length + " wallet).</span>");
+    }
+    log("<span class='ok'>Selesai.</span>");
+  }catch(e){
+    log("<span style='color:var(--red)'>Gagal: " + (e.shortMessage || e.message) + "</span>");
+  }
+  await loadToken();
+}
+
+function setMode(m){
+  mode = m;
+  $("tabSama").classList.toggle("on", m === "sama");
+  $("tabBeda").classList.toggle("on", m === "beda");
+  $("boxSama").style.display = m === "sama" ? "" : "none";
+  $("hintBeda").style.display = m === "beda" ? "" : "none";
+  $("lblList").textContent = m === "sama" ? "Daftar wallet (pisahkan dengan spasi, koma, atau baris baru)" : "Daftar wallet + jumlah";
+  recalc();
+}
+
+$("btnConnect").onclick = connect;
+$("btnApprove").onclick = approve;
+$("btnSend").onclick = send;
+$("tabSama").onclick = () => setMode("sama");
+$("tabBeda").onclick = () => setMode("beda");
+$("token").addEventListener("change", loadToken);
+$("list").addEventListener("input", recalc);
+$("amount").addEventListener("input", recalc);
+</script>
+</body>
+</html>
