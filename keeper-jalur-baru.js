@@ -326,7 +326,7 @@ async function kursUsdtIdr() {
 async function prosesTukar(j, price, poolUsdt) {
   if (!(await jalur.aktif(j))) return;
   const jangkar = await jalur.param(j, key('jangkar'));            // nilai token lama (USD, 1e18). Mis. 0,02 = 2e16
-  const defJangkar = { 5: b('20000000000000000'), 10: b('33333333333333333'), 11: E18 };
+  const defJangkar = { 5: b('33333333333333333'), 10: b('33333333333333333'), 11: E18 };
   const nilaiLama = jangkar.isZero() ? defJangkar[j] : jangkar;
   let rasio = j === 11 ? b(1e9) : price.mul(1e9).div(nilaiLama);   // token lama (1e9) per 1 INDC baru
   const tetap = await jalur.rasioTetap(j); if (tetap.gt(0)) rasio = tetap;
