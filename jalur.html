@@ -189,6 +189,8 @@ const ABI = [
  'function setLpKunci(uint256)','function setHargaBasi(uint256)','function setToleransi(uint256)',
  'function setPengisi(address,bool)','function transferOwnership(address)'
 ];
+const ABI_PAIR = ['function getReserves() view returns (uint112,uint112,uint32)','function token0() view returns (address)','function totalSupply() view returns (uint256)'];
+const USDT_ADDR = '0x55d398326f99059fF775485246999027B3197955';
 const ABI_ERC20 = ['function balanceOf(address) view returns (uint256)','function allowance(address,address) view returns (uint256)','function approve(address,uint256) returns (bool)'];
 
 const NAMA = {1:'Jalur Stake Tim',2:'Jalur Harga Naik',3:'Jalur Stake Sendiri',4:'Jalur Layanan',5:'Jalur Tukar Langsung',6:'Jalur Beli INDC',7:'Jalur Likuiditas',8:'Jalur Suplai Flex',9:'Jalur Jual di Bazar',10:'Jalur Tukar Cepat',11:'Jalur Tukar Santai'};
@@ -230,7 +232,7 @@ const PARAM = [
   [2,'persen','pct','Persen dari kenaikan likuiditas'],[2,'slot','int','Maks. slot penerima'],
   [3,'persen','pct','Persen per stake sendiri'],[3,'tenor3','pct','Tenor 3 bulan, persen per hari'],[3,'tenor6','pct','Tenor 6 bulan, persen per hari'],[3,'tenor12','pct','Tenor 12 bulan, persen per hari'],
   [4,'persen','pct','Persen dari margin layanan'],
-  [5,'persenPool','pct','Persen pool USDT tersedia per hari'],[5,'jangkar','usdt','Harga jangkar (USDT per INDC)'],
+  [5,'persenPool','pct','Persen pool USDT tersedia per hari'],[5,'batasRp','int','Batas tukar per akun (rupiah)'],[7,'batasRp','int','Batas setor LP per akun (rupiah)'],[5,'jangkar','usdt','Harga jangkar (USDT per INDC)'],
   [6,'persen','pct','Persen dari pembelian'],[6,'hari','int','Lama ditahan (hari)'],
   [8,'persen','pct','Persen dari USDT yang disuplai'],[8,'hari','int','Lama bertahan (hari)'],
   [9,'persen','pct','Persen dari nilai penjualan'],
@@ -238,7 +240,7 @@ const PARAM = [
   [10,'batasRp','int','Batas tukar per akun (rupiah)'],
   [11,'batasRp','int','Batas tukar per akun (rupiah)'],
 ];
-const DEMO_PARAM = {'1persen':1000n,'1maksUpline':10n,'2persen':1000n,'2slot':100n,'3persen':300n,'3tenor3':3n,'3tenor6':5n,'3tenor12':8n,'4persen':2500n,'5persenPool':100n,'5jangkar':20000000000000000n,'6persen':500n,'6hari':3n,'8persen':500n,'8hari':30n,'9persen':1000n,'10jangkar':33333333333333333n,'10batasRp':35000n,'11batasRp':20000n};
+const DEMO_PARAM = {'1persen':1000n,'1maksUpline':10n,'2persen':1000n,'2slot':100n,'3persen':300n,'3tenor3':3n,'3tenor6':5n,'3tenor12':8n,'4persen':2500n,'5persenPool':100n,'5jangkar':20000000000000000n,'6persen':500n,'6hari':3n,'8persen':500n,'8hari':30n,'9persen':1000n,'10jangkar':33333333333333333n,'5batasRp':50000n,'7batasRp':500000n,'10batasRp':35000n,'11batasRp':20000n};
 const key32 = (s) => ethers.utils.formatBytes32String(s);
 
 let ri, wi, provRead, rc, wc, signer, me = null, isOwner = false;
@@ -380,19 +382,45 @@ const mTukar = (j) => M.t[j] || { slot: 0n, max: 0n, jeda: 0n, tetap: 0n, min: 0
 
 // batas Jalur 11: setara Rp20.000 per akun (kurs acuan 18.500), tidak boleh melebihi batas kontrak
 const KURS_UI = 18500n;
-const BATAS_RP_DEF = { 10: 35000n, 11: 20000n };
+const BATAS_RP_DEF = { 5: 50000n, 7: 500000n, 10: 35000n, 11: 20000n };
 const batasRp = (j) => { const v = M.p[j + 'batasRp']; return v && v > 0n ? v : BATAS_RP_DEF[j]; };   // bisa diatur di Panel Dev
 function batasTukar(j) {
   const t = mTukar(j); let b = t.max;
   if (M.hr > 0n) { const dyn = (batasRp(j) * TEN(18) / KURS_UI) * TEN(18) / M.hr; if (b === 0n || dyn < b) b = dyn; }
   return b;
 }
+// rasio tukar (token lama per 1 INDC baru, satuan 1e9), sama seperti hitungan keeper
+function rasioUI(j) {
+  const t = mTukar(j);
+  if (t.tetap > 0n) return t.tetap;
+  let r = TEN(9);
+  if (M.hr > 0n) { const jg = BigInt(pv(j, 'jangkar')); if (jg > 0n) r = M.hr * TEN(9) / jg; }
+  if (t.min > 0n && r < t.min) r = t.min;
+  return r;
+}
+// batas setor INDC lama (9 desimal) yang masih diproses hari ini = batas INDC baru x rasio
+function batasSetor(j) { return batasTukar(j) * rasioUI(j) / TEN(18); }
 function cekBatas(el, j) {
   const w = document.getElementById('warn' + j); if (!w) return;
-  const x = parseFloat(el.value); const b = Math.floor(Number(batasTukar(j)) / 1e16) / 100;
+  const x = parseFloat(el.value); const b = Math.floor(Number(batasSetor(j)) / 1e7) / 100;
   const lebih = isFinite(x) && x > b;
   w.style.display = lebih ? 'block' : 'none';
   if (lebih) w.innerHTML = '⚠ Melebihi batas maksimal hari ini. Kelebihannya tidak akan diproses.';
+}
+// Jalur 7: batas setor LP per akun (nilai setara rupiah, termasuk posisi LP yang masih terkunci)
+function sisaLP() {
+  if (!M.pair || M.pair.rU <= 0n || M.pair.ts <= 0n) return null;
+  const usdt = batasRp(7) * TEN(18) / KURS_UI;
+  const cap = usdt * M.pair.ts / (2n * M.pair.rU);
+  const pakai = M.pos.filter((p) => !p.ditarik).reduce((a, p) => a + p.lp, 0n);
+  return cap > pakai ? cap - pakai : 0n;
+}
+function cekBatasLP(el) {
+  const w = document.getElementById('warn7'); if (!w) return;
+  const b = sisaLP(); const x = parseFloat(el.value);
+  const lebih = b != null && isFinite(x) && x > Math.floor(Number(b) / 1e14) / 1e4;
+  w.style.display = lebih ? 'block' : 'none';
+  if (lebih) w.innerHTML = '⚠ Melebihi batas maksimal setoran per akun. Kurangi jumlahnya.';
 }
 function rasioTeks(j) {
   if (j === 11) return '1 : 1';
@@ -404,13 +432,13 @@ const DESK = {
   2: () => `Setiap hari, kalau dana yang masuk ke INDC lebih banyak dari yang keluar, saldo vesting Anda otomatis pindah ke Siap diambil. Jumlah yang pindah dihitung <b>${pct(pv(2, 'persen'))}</b> dari selisih itu, hanya sebagai dasar hitungan. Berlaku untuk <b>${fmt(BigInt(pv(2, 'slot')), 0)}</b> peserta IKUT pertama.`,
   3: () => `Setiap Anda stake di Parama, saldo vesting Anda otomatis pindah ke Siap diambil. Jumlah yang pindah dihitung <b>${pct(pv(3, 'persen'))}</b> dari nilai stake, hanya sebagai dasar hitungan.`,
   4: () => `Segera hadir.`,
-  5: () => { const t = mTukar(5); return `Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil${t.slot > 0n ? `. Batasnya <b>${fmt(t.slot, 0)}</b> akun per hari` : ''}. Yang belum kebagian tetap antre ke hari berikutnya.`; },
+  5: () => `<b>Tukar harian.</b> Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil. Rasio mengikuti harga INDC. Dibagi dari kuota harian, dan batas tukar per orang ditetapkan setiap hari. Yang belum kebagian tetap antre ke hari berikutnya.`,
   6: () => `Setiap Anda beli INDC di PancakeSwap, setelah <b>${fmt(BigInt(pv(6, 'hari')), 0)}</b> hari saldo vesting Anda otomatis pindah ke Siap diambil. Jumlah yang pindah dihitung <b>${pct(pv(6, 'persen'))}</b> dari nilai pembelian, hanya sebagai dasar hitungan.`,
-  7: () => `Setor LP INDC/USDT dan biarkan terkunci <b>${fmt(M.lpKunci / 86400n, 0)}</b> hari. Selama terkunci, saldo vesting Anda pindah ke Siap diambil tiap hari. Totalnya dihitung <b>${pct(M.lpBps)}</b> dari nilai LP, hanya sebagai dasar hitungan.`,
+  7: () => `Setor LP INDC/USDT dan biarkan terkunci <b>${fmt(M.lpKunci / 86400n, 0)}</b> hari. Selama terkunci, saldo vesting Anda pindah ke Siap diambil tiap hari. Totalnya dihitung <b>${pct(M.lpBps)}</b> dari nilai LP, hanya sebagai dasar hitungan. Batas setor LP per akun ditetapkan dan bisa berubah.`,
   8: () => `Segera hadir.`,
   9: () => `Segera hadir.`,
-  10: () => { const t = mTukar(10); return `<b>Tukar cepat.</b> Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil. Rasio mengikuti harga INDC. Batas tukar per orang ditetapkan setiap hari. Jumlah peserta dibatasi, ditetapkan di blockchain berdasarkan pertimbangan. Bisa ikut lagi setelah <b>${fmt(t.jeda, 0)}</b> hari.`; },
-  11: () => { const t = mTukar(11); return `<b>Tukar santai.</b> Rasio tetap <b>1 : 1</b>, tanpa dipengaruhi harga. Batas tukar per orang ditetapkan setiap hari dan lebih kecil. Jumlah peserta dibatasi, ditetapkan di blockchain berdasarkan pertimbangan. Bisa ikut lagi setelah <b>${fmt(t.jeda, 0)}</b> hari.`; },
+  10: () => { const t = mTukar(10); return `<b>Tukar cepat.</b> Tukar saldo vesting Anda dengan INDC yang bisa langsung diambil. Rasio mengikuti harga INDC. Batas tukar per orang ditetapkan setiap hari. Jumlah peserta dibatasi, ditetapkan di blockchain berdasarkan pertimbangan. Yang belum kebagian tetap antre ke hari berikutnya. Bisa ikut lagi setelah <b>${fmt(t.jeda, 0)}</b> hari.`; },
+  11: () => { const t = mTukar(11); return `<b>Tukar santai.</b> Rasio tetap <b>1 : 1</b>, tanpa dipengaruhi harga. Batas tukar per orang ditetapkan setiap hari dan lebih kecil. Jumlah peserta dibatasi, ditetapkan di blockchain berdasarkan pertimbangan. Yang belum kebagian tetap antre ke hari berikutnya. Bisa ikut lagi setelah <b>${fmt(t.jeda, 0)}</b> hari.`; },
 };
 const SEGERA = [4, 8, 9];
 const KET_MATI = { 9: 'SEGERA', 4: 'SEGERA', 8: 'SEGERA' };
@@ -423,8 +451,8 @@ function mRender() {
     if (TUKAR.includes(j)) {
       const a = M.antri[j] || 0n;
       aksi = `<div class="ac"><div class="info">${(j === 10 || j === 11) ? 'Kuota ditingkatkan bertahap seiring likuiditas yang makin kuat.' : `Antrean Anda: <b>${fmt(a, 9, 2)}</b> INDC. Diproses otomatis setiap hari setelah 00:00 WIB.`}</div>
-        <div class="mini"><input id="aq${j}" type="number" inputmode="decimal" placeholder="${(j === 10 || j === 11) ? 'Hari ini maksimal ' + fmt(batasTukar(j), 18, 2) + ' INDC' : 'jumlah INDC'}"${(j === 10 || j === 11) ? ` oninput="cekBatas(this, ${j})"` : ''}><button onclick="mAntre(${j})">ANTRE</button></div>
-        ${(j === 10 || j === 11) ? `<div id="warn${j}" style="display:none;margin-top:6px;padding:8px 10px;border-radius:10px;background:#fdecea;border:1.5px solid #e53935;color:#b71c1c;font-size:12px;font-weight:700;line-height:1.4;"></div>` : ''}
+        <div class="mini"><input id="aq${j}" type="number" inputmode="decimal" placeholder="${'Hari ini maksimal ' + fmt(batasSetor(j), 9, 2) + ' INDC'}" oninput="cekBatas(this, ${j})"><button onclick="mAntre(${j})">ANTRE</button></div>
+        ${`<div id="warn${j}" style="display:none;margin-top:6px;padding:8px 10px;border-radius:10px;background:#fdecea;border:1.5px solid #e53935;color:#b71c1c;font-size:12px;font-weight:700;line-height:1.4;"></div>`}
         ${a > 0n ? `<div class="mini"><button class="g" style="flex:1;padding:9px" onclick="mBatal(${j})">BATALKAN ANTREAN</button></div>` : ''}</div>`;
     }
     if (j === 7) {
@@ -434,7 +462,8 @@ function mRender() {
         ${p.ditarik ? '' : `<div class="b"><button onclick="mKlaimLP(${p.id})">CAIRKAN INDC</button><button ${sudah ? '' : 'disabled'} onclick="mTarikLP(${p.id})">TARIK LP</button></div>`}</div>`;
       }).join('');
       aksi = `<div class="ac"><div class="info">Saldo LP Anda: <b>${fmt(M.lp, 18, 4)}</b>. LP tidak bisa ditarik sebelum masa kunci selesai.</div>
-        <div class="mini"><input id="lpJml" type="number" inputmode="decimal" placeholder="jumlah LP"><button class="g" onclick="mMaks('lpJml',true)">MAKS</button><button onclick="mSetorLP()">SETOR</button></div>${pos}</div>`;
+        <div class="mini"><input id="lpJml" type="number" inputmode="decimal" placeholder="${sisaLP() != null ? 'Maksimal ' + fmt(sisaLP(), 18, 4) + ' LP' : 'jumlah LP'}" oninput="cekBatasLP(this)"><button class="g" onclick="mMaks('lpJml',true)">MAKS</button><button onclick="mSetorLP()">SETOR</button></div>
+        <div id="warn7" style="display:none;margin-top:6px;padding:8px 10px;border-radius:10px;background:#fdecea;border:1.5px solid #e53935;color:#b71c1c;font-size:12px;font-weight:700;line-height:1.4;"></div>${pos}</div>`;
     }
     let infoIkut = '', pilIkut = '', sembunyiBdg = false;
     if (IKUT_JALUR.includes(j) && on) {
@@ -467,6 +496,7 @@ async function mMuatPublik() {
     IKUT_JALUR.forEach((j) => { M.tot[j] = 37 + j; });
     M.t = { 5: { slot: 100n, max: 0n, jeda: 0n, tetap: 0n, min: 1000000000n }, 10: { slot: 20n, max: 50n * TEN(18), jeda: 3n, tetap: 0n, min: 0n }, 11: { slot: 20n, max: 110n * TEN(18), jeda: 6n, tetap: 1000000000n, min: 1000000000n } };
     M.hr = 312500000000000000n;
+    M.pair = { rU: 500n * TEN(18), ts: 100n * TEN(18) };
     return;
   }
   const a = [];
@@ -474,6 +504,7 @@ async function mMuatPublik() {
   for (let j = 1; j <= 11; j++) a.push(rc.aktif(j).then((v) => { M.aktif[j] = v; }).catch(() => {}));
   PARAM.forEach(([j, k]) => a.push(rc.param(j, key32(k)).then((v) => { M.p[j + k] = BigInt(v.toString()); }).catch(() => {})));
   TUKAR.forEach((j) => a.push(Promise.all([rc.maxSlot(j), rc.maxPerOrang(j), rc.jedaHari(j), rc.rasioTetap(j), rc.rasioMin(j)]).then((r) => { M.t[j] = { slot: BigInt(r[0]), max: BigInt(r[1]), jeda: BigInt(r[2]), tetap: BigInt(r[3]), min: BigInt(r[4]) }; }).catch(() => {})));
+  a.push((async () => { const pc = new ethers.Contract(PAIR_ADDR, ABI_PAIR, provRead); const [rs, t0, ts] = await Promise.all([pc.getReserves(), pc.token0(), pc.totalSupply()]); M.pair = { rU: BigInt((t0.toLowerCase() === USDT_ADDR.toLowerCase() ? rs[0] : rs[1]).toString()), ts: BigInt(ts.toString()) }; })().catch(() => {}));
   a.push(rc.hargaRef().then((v) => { M.hr = BigInt(v.toString()); }).catch(() => {}));
   a.push(rc.lpBonusBps().then((v) => { M.lpBps = BigInt(v.toString()); }).catch(() => {}));
   a.push(rc.lpKunci().then((v) => { M.lpKunci = BigInt(v.toString()); }).catch(() => {}));
@@ -547,14 +578,14 @@ async function mIzin(tokenAddr, butuh) {
   const t = new ethers.Contract(tokenAddr, ABI_ERC20, signer); const al = await t.allowance(me, JALUR_ADDR);
   if (al.lt(butuh)) { toast('Langkah 1: beri izin token...', 30000); const x = await t.approve(JALUR_ADDR, butuh); await x.wait(); }
 }
-function mMaks(id, lp) { document.getElementById(id).value = fmt(lp ? M.lp : M.old, lp ? 18 : 9).replace(/\./g, '').replace(',', '.'); }
+function mMaks(id, lp) { let nilai = lp ? M.lp : M.old; if (lp) { const b = sisaLP(); if (b != null && b < nilai) nilai = b; } document.getElementById(id).value = fmt(nilai, lp ? 18 : 9).replace(/\./g, '').replace(',', '.'); }
 function mAngka(id, dec) { try { const v = parse(document.getElementById(id).value, dec); if (v <= 0n) throw 0; return v; } catch (e) { toast('Isi jumlah dulu'); return null; } }
 function mSetor() {
   const v = mAngka('mSetorJml', 9); if (v == null) return; if (me && v > M.old) { toast('Melebihi saldo INDC'); return; }
   if (!DEMO && !confirm('INDC sebesar ' + fmt(v, 9, 4) + ' akan masuk vesting dan tidak bisa dikembalikan. Lanjutkan?')) return;
   mKirim(async () => { await mIzin(OLD_ADDR, v); toast('Langkah 2: setor...', 30000); return wc.setor(v); }, 'Setor berhasil, vesting bertambah');
 }
-function mAntre(j) { const v = mAngka('aq' + j, 9); if (v == null) return; if ((j === 10 || j === 11) && v * TEN(9) > batasTukar(j)) { cekBatas(document.getElementById('aq' + j), j); toast('Melebihi batas hari ini'); return; } if (me && v > M.old) { toast('Melebihi saldo INDC'); return; } mKirim(async () => { await mIzin(OLD_ADDR, v); toast('Langkah 2: antre...', 30000); return wc.antre(j, v); }, 'Masuk antrean'); }
+function mAntre(j) { const v = mAngka('aq' + j, 9); if (v == null) return; if (v > batasSetor(j)) { cekBatas(document.getElementById('aq' + j), j); toast('Melebihi batas hari ini'); return; } if (me && v > M.old) { toast('Melebihi saldo INDC'); return; } mKirim(async () => { await mIzin(OLD_ADDR, v); toast('Langkah 2: antre...', 30000); return wc.antre(j, v); }, 'Masuk antrean'); }
 function mIkut(j) {
   mKirim(async () => {
     if (M.ikut[j]) { toast('Langkah 1: perbarui status...', 30000); const x = await wi.keluarJalur(j); await x.wait(); }   // masa lama sudah selesai di tampilan, catatan di kontrak dibersihkan dulu
@@ -565,7 +596,7 @@ function mIkut(j) {
 function mKeluar(j) { if (confirm('Keluar dari jalur ini? Jalur tidak lagi berlaku untuk Anda sampai Anda ikut lagi.')) mKirim(() => wi.keluarJalur(j), 'Anda keluar dari Jalur ' + j); }
 function mBatal(j) { mKirim(() => wc.batalAntre(j, M.antri[j]), 'Antrean dibatalkan'); }
 function mKlaim() { mKirim(() => wc.klaim(), 'INDC masuk ke wallet'); }
-function mSetorLP() { const v = mAngka('lpJml', 18); if (v == null) return; mKirim(async () => { await mIzin(PAIR_ADDR, v); toast('Langkah 2: setor LP...', 30000); return wc.setorLP(v); }, 'LP tersetor'); }
+function mSetorLP() { const v = mAngka('lpJml', 18); if (v == null) return; { const b = sisaLP(); if (b != null && v > b) { cekBatasLP(document.getElementById('lpJml')); toast('Melebihi batas setoran'); return; } } mKirim(async () => { await mIzin(PAIR_ADDR, v); toast('Langkah 2: setor LP...', 30000); return wc.setorLP(v); }, 'LP tersetor'); }
 function mKlaimLP(id) { mKirim(() => wc.klaimBonusLP(id), 'INDC dicairkan'); }
 function mTarikLP(id) { mKirim(() => wc.tarikLP(id), 'LP dikembalikan'); }
 

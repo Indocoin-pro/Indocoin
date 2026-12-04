@@ -308,7 +308,7 @@ async function scanAntre(head) {
 }
 
 // ---------- batas Jalur 11 setara rupiah ----------
-const BATAS_RP_DEF = { 10: Number(process.env.BATAS_RP_J10 || 35000), 11: Number(process.env.BATAS_RP_J11 || 20000) };   // maks nilai tukar per akun (rupiah)
+const BATAS_RP_DEF = { 5: Number(process.env.BATAS_RP_J5 || 50000), 10: Number(process.env.BATAS_RP_J10 || 35000), 11: Number(process.env.BATAS_RP_J11 || 20000) };   // maks nilai tukar per akun (rupiah)
 const KURS_CADANGAN = Number(process.env.KURS_CADANGAN || 17500); // rupiah per 1 USDT bila Indodax tak terbaca
 const PROXY_INDODAX = process.env.INDODAX_PROXY || 'http://127.0.0.1:3010';
 async function kursUsdtIdr() {
