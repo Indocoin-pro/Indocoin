@@ -218,6 +218,7 @@ function pesan(e) { return (e && (e.reason || (e.error && e.error.message) || e.
 // ---- satuan ----
 const U = {
   pct:  { dec: 2, teks: (v) => fmt(v, 2) + '%',            toRaw: (s) => parse(s, 2),           ph: '10 = 10%' },
+  rp:   { dec: 0, teks: (v) => 'Rp' + fmt(v, 0),            toRaw: (s) => parse(s, 0),           ph: 'rupiah' },
   int:  { dec: 0, teks: (v) => fmt(v, 0),                  toRaw: (s) => parse(s, 0),           ph: 'angka bulat' },
   indc: { dec: 18, teks: (v) => fmt(v, 18, 4) + ' INDC',   toRaw: (s) => parse(s, 18),          ph: 'INDC baru' },
   usdt: { dec: 18, teks: (v) => '$' + fmt(v, 18, 5),       toRaw: (s) => parse(s, 18),          ph: 'USDT per INDC' },
@@ -232,13 +233,14 @@ const PARAM = [
   [2,'persen','pct','Persen dari kenaikan likuiditas'],[2,'slot','int','Maks. slot penerima'],
   [3,'persen','pct','Persen per stake sendiri'],[3,'tenor3','pct','Tenor 3 bulan, persen per hari'],[3,'tenor6','pct','Tenor 6 bulan, persen per hari'],[3,'tenor12','pct','Tenor 12 bulan, persen per hari'],
   [4,'persen','pct','Persen dari margin layanan'],
-  [5,'persenPool','pct','Persen pool USDT tersedia per hari'],[5,'batasRp','int','Batas tukar per akun (rupiah)'],[7,'batasRp','int','Batas setor LP per akun (rupiah)'],[5,'jangkar','usdt','Harga jangkar (USDT per INDC)'],
+  [5,'persenPool','pct','Persen pool USDT tersedia per hari'],[5,'batasRp','rp','Batas tukar per akun (rupiah)'],[5,'jangkar','usdt','Harga jangkar (USDT per INDC)'],
   [6,'persen','pct','Persen dari pembelian'],[6,'hari','int','Lama ditahan (hari)'],
+  [7,'batasRp','rp','Batas setor LP per akun (rupiah)'],
   [8,'persen','pct','Persen dari USDT yang disuplai'],[8,'hari','int','Lama bertahan (hari)'],
   [9,'persen','pct','Persen dari nilai penjualan'],
   [10,'jangkar','usdt','Harga jangkar (USDT per INDC)'],
-  [10,'batasRp','int','Batas tukar per akun (rupiah)'],
-  [11,'batasRp','int','Batas tukar per akun (rupiah)'],
+  [10,'batasRp','rp','Batas tukar per akun (rupiah)'],
+  [11,'batasRp','rp','Batas tukar per akun (rupiah)'],
 ];
 const DEMO_PARAM = {'1persen':1000n,'1maksUpline':10n,'2persen':1000n,'2slot':100n,'3persen':300n,'3tenor3':3n,'3tenor6':5n,'3tenor12':8n,'4persen':2500n,'5persenPool':100n,'5jangkar':20000000000000000n,'6persen':500n,'6hari':3n,'8persen':500n,'8hari':30n,'9persen':1000n,'10jangkar':33333333333333333n,'5batasRp':50000n,'7batasRp':500000n,'10batasRp':35000n,'11batasRp':20000n};
 const key32 = (s) => ethers.utils.formatBytes32String(s);
@@ -256,7 +258,7 @@ function buat(listId, defs) {
     if (d.grp && d.grp !== lastJ) { el.insertAdjacentHTML('beforeend', `<div class="jd">${d.grp}</div>`); lastJ = d.grp; }
     const id = 'f' + state.fields.length; d.id = id;
     el.insertAdjacentHTML('beforeend', `<div class="fld"><div class="t">${d.label}</div><div class="cur">Sekarang: <b id="${id}c">…</b></div>
-      <div class="ln"><input id="${id}i" type="text" inputmode="decimal" placeholder="${U[d.unit].ph}"><button id="${id}b" onclick="simpan('${id}')">Simpan</button></div></div>`);
+      <div class="ln"><input id="${id}i" type="text" inputmode="decimal" placeholder="${d.def != null ? 'Default: ' + U[d.unit].teks(d.def) : U[d.unit].ph}"><button id="${id}b" onclick="simpan('${id}')">Simpan</button></div></div>`);
     state.fields.push(d);
   });
 }
@@ -265,13 +267,13 @@ function susun() {
   buat('paramList', PARAM.map(([j, k, u, l]) => ({
     grp: `${j}. ${NAMA[j]}`, label: l, unit: u,
     get: async () => { const raw = BigInt((await rc.param(j, key32(k))).toString()); return u === 'pct' ? raw : raw; },
-    set: (raw) => wc.setParam(j, key32(k), raw), bps: u === 'pct', demo: DEMO_PARAM[j + k] })));
+    set: (raw) => wc.setParam(j, key32(k), raw), bps: u === 'pct', demo: DEMO_PARAM[j + k], def: k === 'batasRp' ? BATAS_RP_DEF[j] : DEF[j + k] })));
   buat('harianList', Object.keys(NAMA).map((j) => ({
     label: `${j}. ${NAMA[j]}`, unit: 'indc',
     get: async () => BigInt((await rc.maxHarian(j)).toString()), set: (raw) => wc.setMaxHarian(j, raw), demo: 0n })));
   const tk = [];
   TUKAR.forEach((j) => {
-    tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Kuota orang per hari', unit: 'int', get: async () => BigInt((await rc.maxSlot(j)).toString()), set: (r) => wc.setMaxSlot(j, r), demo: 20n });
+    tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Kuota orang per hari', unit: 'int', get: async () => BigInt((await rc.maxSlot(j)).toString()), set: (r) => wc.setMaxSlot(j, r), demo: 20n, def: j === 5 ? undefined : 15n });
     tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Maks. INDC baru per orang', unit: 'indc', get: async () => BigInt((await rc.maxPerOrang(j)).toString()), set: (r) => wc.setMaxPerOrang(j, r), demo: 50n * TEN(18) });
     tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Jeda ikut lagi (hari)', unit: 'hari', get: async () => BigInt((await rc.jedaHari(j)).toString()), set: (r) => wc.setJeda(j, r), demo: 3n });
     tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Rasio minimal (lama : 1 baru)', unit: 'rasio', get: async () => BigInt((await rc.rasioMin(j)).toString()), set: (r) => wc.setRasioMin(j, r), demo: 1000000000n });
@@ -286,7 +288,10 @@ function susun() {
     { label: 'Toleransi harga pasar vs acuan', unit: 'pct', bps: true, get: async () => BigInt((await rc.toleransiBps()).toString()), set: (r) => wc.setToleransi(r), demo: 1000n },
   ]);
 }
-function tampil(d, raw) { document.getElementById(d.id + 'c').textContent = U[d.unit].teks(raw); }
+function tampil(d, raw) {
+  document.getElementById(d.id + 'c').textContent = U[d.unit].teks(raw);
+  if (d.def == null && BigInt(raw) > 0n) { const i = document.getElementById(d.id + 'i'); if (i) i.placeholder = 'Default: ' + U[d.unit].teks(raw); }   // angka yang sudah diatur jadi patokan
+}
 
 async function muat() {
   const tasks = state.fields.map(async (d) => { try { const v = DEMO ? demoVal(d) : await d.get(); tampil(d, v); } catch (e) { document.getElementById(d.id + 'c').textContent = 'gagal baca'; } });
