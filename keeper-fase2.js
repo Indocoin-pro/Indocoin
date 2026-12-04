@@ -100,6 +100,32 @@ async function scanSwap(head) {
 // ---------- Jalur 2: dihitung sekali per hari ----------
 // kirim kredit J2 ke peserta yang belum menerima; yang gagal (mis. gas habis) diulang di siklus berikutnya
 
+// ---------- batas per akun per hari (jalur kredit) ----------
+// Param 'batasAkun' tiap jalur (INDC baru per akun per hari), diatur di Panel Dev. 0 = tanpa batas.
+// Dicatat per hari WIB di berkas lokal; kredit yang melebihi batas dipotong, yang sudah penuh dilewati.
+const AKUN_FILE = process.env.AKUN_FILE || './batas-akun2.json';
+function akunBaca() { const h = wibDay(Math.floor(Date.now() / 1000)); try { const o = JSON.parse(fs.readFileSync(AKUN_FILE, 'utf8')); if (o.day === h) return o; } catch (e) {} return { day: h, v: {} }; }
+function akunTulis(o) { try { fs.writeFileSync(AKUN_FILE, JSON.stringify(o)); } catch (e) {} }
+const akunKunci = (j, u) => j + ':' + String(u).toLowerCase();
+async function terapkanBatasAkun(items, todo) {
+  const A = akunBaca(); const cap = {}; const lolos = []; const lokal = {};   // lokal: jumlah akun yang sama di daftar ini
+  for (const i of todo) {
+    const it = items[i];
+    if (cap[it.j] === undefined) { try { cap[it.j] = await jalur.param(it.j, key('batasAkun')); } catch (e) { cap[it.j] = b(0); } }
+    const c = cap[it.j];
+    if (c.isZero()) { lolos.push(i); continue; }
+    const kk = akunKunci(it.j, it.user);
+    const pakai = b(A.v[kk] || '0').add(lokal[kk] || b(0));
+    const sisa = c.gt(pakai) ? c.sub(pakai) : b(0);
+    if (sisa.isZero()) { log('batas akun jalur', it.j, it.user, 'sudah penuh hari ini, dilewati'); continue; }
+    if (it.amt.gt(sisa)) { log('batas akun jalur', it.j, it.user, 'dipotong ke', ethers.utils.formatUnits(sisa, 18)); items[i] = Object.assign({}, it, { amt: sisa }); }
+    lokal[kk] = (lokal[kk] || b(0)).add(items[i].amt);
+    lolos.push(i);
+  }
+  return lolos;
+}
+function catatAkun(it) { const A = akunBaca(); const k = akunKunci(it.j, it.user); A.v[k] = b(A.v[k] || '0').add(it.amt).toString(); akunTulis(A); }
+
 // kredit banyak peserta sekaligus (kreditBatch, dikelompokkan per jalur, maks BATCH per transaksi).
 // items: [{user,j,amt,ref}]. Mengembalikan Set indeks yang GAGAL (akan diulang). Kelompok yang gagal dicoba satu per satu.
 const BATCH = 25;
@@ -110,6 +136,7 @@ async function krBatch(items) {
     try { if (await jalur.refDipakai(items[i].ref)) continue; } catch (e) {}
     todo.push(i);
   }
+  todo.splice(0, todo.length, ...(await terapkanBatasAkun(items, todo)));
   const grup = {};
   for (const i of todo) (grup[items[i].j] = grup[items[i].j] || []).push(i);
   for (const j of Object.keys(grup)) {
@@ -119,13 +146,13 @@ async function krBatch(items) {
       if (idx.length > 1) {
         try {
           await send(jalur.kreditBatch(idx.map((i) => items[i].user), Number(j), idx.map((i) => items[i].amt), idx.map((i) => items[i].ref)));
-          okBatch = true; log('batch jalur', j, idx.length, 'peserta');
+          okBatch = true; log('batch jalur', j, idx.length, 'peserta'); idx.forEach((i) => catatAkun(items[i]));
         } catch (e) { log('batch gagal, coba satu-satu', j, idx.length, e.reason || e.message); }
       }
       if (okBatch) continue;
       for (const i of idx) {
         const it = items[i];
-        try { await send(jalur.kredit(it.user, it.j, it.amt, it.ref)); }
+        try { await send(jalur.kredit(it.user, it.j, it.amt, it.ref)); catatAkun(it); }
         catch (e) { log('kredit gagal jalur', it.j, it.user, e.reason || e.message); gagal.add(i); }
       }
     }
