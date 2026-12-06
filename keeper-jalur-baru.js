@@ -82,8 +82,14 @@ function load() { try { S = Object.assign(S, JSON.parse(fs.readFileSync(STATE_FI
 function save() { fs.writeFileSync(STATE_FILE, JSON.stringify(S)); }
 
 async function logsChunked(contract, filter, from, to) {
-  const out = [];
-  for (let f = from; f <= to; f += CHUNK) out.push(...await contract.queryFilter(filter, f, Math.min(f + CHUNK - 1, to)));
+  // ukuran paket adaptif: mulai besar (cepat menyusul), turun bila RPC menolak, minimal CHUNK
+  const out = []; let size = Number(process.env.CHUNK_MAX || 2000); let f = from;
+  if (to - from > 5000) log('menyusul', to - from + 1, 'blok untuk', (filter && filter.address) || 'event');
+  while (f <= to) {
+    const t = Math.min(f + size - 1, to);
+    try { out.push(...await contract.queryFilter(filter, f, t)); f = t + 1; }
+    catch (e) { if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
+  }
   return out;
 }
 // tulis nama fungsi kontrak + alasan penolakan, supaya jelas transaksi mana yang gagal
@@ -436,15 +442,19 @@ async function harian(today) {
   log('harian selesai', today);
 }
 
+// satu langkah siklus: bila gagal/lama, dicatat dan siklus tetap lanjut (proses harian tidak boleh ikut macet)
+async function langkah(nama, fn) {
+  try { await fn(); save(); } catch (e) { log('langkah gagal', nama + ':', detail(e)); }
+}
 async function siklus() {
   const head = await provider.getBlockNumber();
-  try { await aturan.segarkan(); } catch (e) { log('IKUT segarkan gagal:', e.message); }
-  await sampleHarga();
-  await scanStakes(head);
-  await scanPair(head);
-  await scanAntre(head);
-  await cairkan6();
-  await ulangKredit();
+  await langkah('IKUT', () => aturan.segarkan());
+  await langkah('harga', () => sampleHarga());
+  await langkah('scanStakes', () => scanStakes(head));
+  await langkah('scanPair', () => scanPair(head));
+  await langkah('scanAntre', () => scanAntre(head));
+  await langkah('cairkan6', () => cairkan6());
+  await langkah('ulangKredit', () => ulangKredit());
   if (Date.now() - (S.bnbCek || 0) > 3600e3) {
     S.bnbCek = Date.now();
     try { const bal = await provider.getBalance(wallet.address); if (bal.lt(ethers.utils.parseEther('0.005'))) log('PERINGATAN: BNB keeper rendah', ethers.utils.formatEther(bal)); } catch (e) {}
@@ -453,7 +463,17 @@ async function siklus() {
   const today = wibDay(nowS);
   // jalankan setelah 00:02 WIB
   const detikHariIni = (nowS + 7 * 3600) % 86400;
-  if (detikHariIni >= 120) { await harian(today); await tenorHarian(today); }
+  if (detikHariIni >= 120) {
+    await langkah('harian', () => harian(today));
+    // tenor: susul hari yang terlewat (maks 3 hari ke belakang); ref per hari mencegah kredit ganda
+    await langkah('tenor', async () => {
+      for (let d = Math.max((S.lastTenor || 0) + 1, today - 3); d <= today; d++) {
+        if (d < today) log('tenor menyusul hari', d);
+        await tenorHarian(d);
+        if (S.lastTenor < d) break;
+      }
+    });
+  }
   save();
 }
 

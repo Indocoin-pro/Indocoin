@@ -70,8 +70,14 @@ function load() { try { S = Object.assign(S, JSON.parse(fs.readFileSync(STATE_FI
 function save() { fs.writeFileSync(STATE_FILE, JSON.stringify(S)); }
 
 async function logsChunked(contract, filter, from, to) {
-  const out = [];
-  for (let f = from; f <= to; f += CHUNK) out.push(...await contract.queryFilter(filter, f, Math.min(f + CHUNK - 1, to)));
+  // ukuran paket adaptif: mulai besar (cepat menyusul), turun bila RPC menolak, minimal CHUNK
+  const out = []; let size = Number(process.env.CHUNK_MAX || 2000); let f = from;
+  if (to - from > 5000) log('menyusul', to - from + 1, 'blok untuk', (filter && filter.address) || 'event');
+  while (f <= to) {
+    const t = Math.min(f + size - 1, to);
+    try { out.push(...await contract.queryFilter(filter, f, t)); f = t + 1; }
+    catch (e) { if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
+  }
   return out;
 }
 async function send(tx) { const r = await tx; await r.wait(); return r; }
@@ -205,10 +211,19 @@ async function hitungJ2(today) {
 
 async function siklus() {
   const head = await provider.getBlockNumber();
-  await scanSwap(head);
+  let scanOk = false;
+  try { await scanSwap(head); save(); scanOk = true; } catch (e) { log('scanSwap gagal:', e.reason || e.message); }
   const nowS = Math.floor(Date.now() / 1000);
   const detik = (nowS + 7 * 3600) % 86400;
-  if (detik >= JAM_HITUNG) await hitungJ2(wibDay(nowS));
+  if (detik >= JAM_HITUNG && scanOk) {      // hitung J2 hanya bila data swap sudah lengkap
+    const today = wibDay(nowS);
+    // susul hari yang terlewat (maks 3 hari ke belakang); ref per hari mencegah kredit ganda
+    for (let t = Math.max((S.lastJ2 || 0) + 1, today - 3); t <= today; t++) {
+      if (t < today) log('J2 menyusul untuk hari', t - 1);
+      try { await hitungJ2(t); } catch (e) { log('J2 gagal:', e.reason || e.message); break; }
+      if (S.lastJ2 < t) break;
+    }
+  }
   save();
 }
 
