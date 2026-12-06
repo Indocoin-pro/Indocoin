@@ -68,6 +68,13 @@ const provider = new ethers.providers.FallbackProvider(
   RPCS.map((u, i) => ({ provider: new ethers.providers.StaticJsonRpcProvider(u, 56), priority: i + 1, weight: 1, stallTimeout: 1500 })), 1);
 const wallet = new ethers.Wallet(process.env.KEEPER_PK, provider);
 const jalur = new ethers.Contract(JALUR, ABI_JALUR, wallet);
+// pembacaan langsung (tanpa FallbackProvider) untuk cek ref; lempar error bila 3x gagal
+const jalurBaca = new ethers.Contract(JALUR, ABI_JALUR, new ethers.providers.StaticJsonRpcProvider(process.env.RPC_URL || RPCS[0], 56));
+async function refPakai(ref) {
+  let err;
+  for (let k = 0; k < 3; k++) { try { return await jalurBaca.refDipakai(ref); } catch (e) { err = e; await new Promise((r) => setTimeout(r, 500)); } }
+  throw err;
+}
 const staking = new ethers.Contract(STAKING, ABI_STAKING, provider);
 const referral = new ethers.Contract(REFERRAL, ABI_REF, provider);
 const pair = new ethers.Contract(PAIR, ABI_PAIR, provider);
@@ -162,7 +169,39 @@ async function terapkanBatasAkun(items, todo) {
   }
   return lolos;
 }
-function catatAkun(it) { const A = akunBaca(); const k = akunKunci(it.j, it.user); A.v[k] = b(A.v[k] || '0').add(it.amt).toString(); akunTulis(A); }
+function catatAkun(it) { if (it.ekstra) catatNilai(it); const A = akunBaca(); const k = akunKunci(it.j, it.user); A.v[k] = b(A.v[k] || '0').add(it.amt).toString(); akunTulis(A); }
+
+// ---------- batas NILAI vesting (jalur 1; jalur lain menyusul satu per satu) ----------
+// Nilai vesting member = hak di kontrak x patokan (param jalur1/patokan, 1e18 USDT; kosong = $0,02).
+// Tiap kredit memakai nilai = INDC x harga. Bagian di atas patokan dicatat sebagai 'ekstra' di berkas lokal.
+// Kredit dipotong/dihentikan bila nilai kredit melebihi sisa (hak x patokan - ekstra).
+const NILAI_FILE = process.env.NILAI_FILE || './nilai-state.json';
+const NILAI_JALUR = [1];
+function nilaiBaca() { try { return JSON.parse(fs.readFileSync(NILAI_FILE, 'utf8')); } catch (e) { return { v: {} }; } }
+function nilaiTulis(o) { try { fs.writeFileSync(NILAI_FILE, JSON.stringify(o)); } catch (e) {} }
+async function patokanUsd() { const p = await jalur.param(1, key('patokan')); return p.isZero() ? b('20000000000000000') : p; }
+async function terapkanBatasNilai(items, todo) {
+  const N = nilaiBaca(); const pat = await patokanUsd(); const lolos = []; const lokal = {};
+  for (const i of todo) {
+    const it = items[i];
+    if (!NILAI_JALUR.includes(it.j) || !it.harga) { lolos.push(i); continue; }
+    const k = String(it.user).toLowerCase();
+    const hak = await jalur.hak(it.user);
+    const pakai = b(N.v[k] || '0').add(lokal[k] || b(0));
+    const nilaiHak = hak.mul(pat).div(E18);
+    const sisa = nilaiHak.gt(pakai) ? nilaiHak.sub(pakai) : b(0);
+    let amt = it.amt;
+    if (amt.mul(it.harga).div(E18).gt(sisa)) amt = sisa.mul(E18).div(it.harga);
+    if (amt.isZero()) { log('nilai vesting habis jalur', it.j, it.user, ', dilewati'); continue; }
+    if (amt.lt(it.amt)) log('nilai vesting jalur', it.j, it.user, 'dipotong ke', ethers.utils.formatUnits(amt, 18));
+    const ekstra = it.harga.gt(pat) ? amt.mul(it.harga.sub(pat)).div(E18) : b(0);
+    items[i] = Object.assign({}, it, { amt, ekstra });
+    lokal[k] = (lokal[k] || b(0)).add(amt.mul(it.harga).div(E18));
+    lolos.push(i);
+  }
+  return lolos;
+}
+function catatNilai(it) { const N = nilaiBaca(); const k = String(it.user).toLowerCase(); N.v[k] = b(N.v[k] || '0').add(it.ekstra).toString(); nilaiTulis(N); }
 
 // kredit banyak peserta sekaligus (kreditBatch, dikelompokkan per jalur, maks BATCH per transaksi).
 // items: [{user,j,amt,ref}]. Mengembalikan Set indeks yang GAGAL (akan diulang). Kelompok yang gagal dicoba satu per satu.
@@ -171,10 +210,11 @@ async function krBatch(items) {
   const gagal = new Set(); const todo = []; const lihat = new Set();
   for (let i = 0; i < items.length; i++) {
     if (lihat.has(items[i].ref)) continue; lihat.add(items[i].ref);   // ref kembar dalam satu daftar: cukup sekali
-    try { if (await jalur.refDipakai(items[i].ref)) continue; } catch (e) {}
+    try { if (await refPakai(items[i].ref)) continue; } catch (e) { log('cek ref gagal, ditunda', items[i].user, e.reason || e.message); gagal.add(i); continue; }
     todo.push(i);
   }
   todo.splice(0, todo.length, ...(await terapkanBatasAkun(items, todo)));
+  todo.splice(0, todo.length, ...(await terapkanBatasNilai(items, todo)));
   const grup = {};
   for (const i of todo) (grup[items[i].j] = grup[items[i].j] || []).push(i);
   for (const j of Object.keys(grup)) {
@@ -191,7 +231,11 @@ async function krBatch(items) {
       for (const i of idx) {
         const it = items[i];
         try { await send(jalur.kredit(it.user, it.j, it.amt, it.ref)); catatAkun(it); }
-        catch (e) { log('kredit gagal jalur', it.j, it.user, e.reason || e.message); gagal.add(i); }
+        catch (e) {
+          let sudah = false; try { sudah = await refPakai(it.ref); } catch (x) {}
+          if (sudah) log('ref sudah dipakai, dianggap selesai', it.j, it.user);
+          else { log('kredit gagal jalur', it.j, it.user, e.reason || e.message); gagal.add(i); }
+        }
       }
     }
   }
@@ -220,7 +264,7 @@ async function kreditStake(id, user, usdt, price) {
     if (ikut.length) {
       const total = usdtToIndc(usdt.mul(pct).div(BPS), price);
       const each = total.div(ikut.length);
-      const items = ikut.map((up) => ({ user: up, j: 1, amt: each, ref: ethers.utils.id('J1:' + id + ':' + up) }));
+      const items = ikut.map((up) => ({ user: up, j: 1, amt: each, harga: price, ref: ethers.utils.id('J1:' + id + ':' + up) }));
       const g = await krBatch(items);
       items.forEach((it, i) => { if (g.has(i)) ok = false; else log('J1', it.user, ethers.utils.formatUnits(each, 18)); });
     }
