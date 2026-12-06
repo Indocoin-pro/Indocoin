@@ -84,7 +84,7 @@ const ikutC = new ethers.Contract(IKUT, ABI_IKUT, provider);
 const aturan = require('./keeper-aturan.js')({ provider, jalur, stateFile: process.env.STATE_IKUT || './ikut-state.json', log });
 
 // ---------- state ----------
-let S = { lastStake: 0, lastPair: 0, lastAntre: 0, stakes: {}, pending6: [], antre: {}, samples: [], lastDaily: 0, lastTenor: 0, ulang: {}, tenorSisa: [], tenorHari: 0, tenorCoba: 0, bnbCek: 0 };
+let S = { kreditAntre: [], kreditFlush: 0, lastStake: 0, lastPair: 0, lastAntre: 0, stakes: {}, pending6: [], antre: {}, samples: [], lastDaily: 0, lastTenor: 0, ulang: {}, tenorSisa: [], tenorHari: 0, tenorCoba: 0, bnbCek: 0 };
 function load() { try { S = Object.assign(S, JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))); } catch (e) {} }
 function save() { fs.writeFileSync(STATE_FILE, JSON.stringify(S)); }
 
@@ -135,16 +135,32 @@ async function pushHarga() {
 }
 const usdtToIndc = (usdt, price) => usdt.mul(E18).div(price);
 
-// kirim kredit; bila ref sudah dipakai dianggap beres. true = beres, false = gagal (akan diulang)
-async function kr(user, j, amt, ref) {
-  try { if (await jalur.refDipakai(ref)) return true; } catch (e) {}
-  const arr = [{ user, j, amt, ref }];
-  if (!(await terapkanBatasAkun(arr, [0])).length) return true;     // batas akun hari ini penuh: dianggap beres
-  if (!(await terapkanBatasNilai(arr, [0])).length) return true;     // nilai vesting habis: dianggap beres
-  try { await send(jalur.kredit(user, j, arr[0].amt, ref)); catatAkun(arr[0]); return true; }
-  catch (e) { log('kredit gagal jalur', j, user, e.reason || e.message); return false; }
+// ---------- antrean kredit (hemat gas) ----------
+// Kredit tidak langsung dikirim. Dikumpulkan di S.kreditAntre, lalu dikirim sekali tiap FLUSH_MS (default 1 jam)
+// atau bila sudah >= FLUSH_MIN item, dalam batch penuh. Ref/batas akun/batas nilai dicek saat dikirim.
+const FLUSH_MS = Number(process.env.FLUSH_MS || 3600e3);
+const FLUSH_MIN = Number(process.env.FLUSH_MIN || 75);
+function enqueue(items) {
+  S.kreditAntre = S.kreditAntre || [];
+  const ada = new Set(S.kreditAntre.map((x) => x.ref));
+  for (const it of items) { if (ada.has(it.ref)) continue; ada.add(it.ref); S.kreditAntre.push({ user: it.user, j: it.j, amt: it.amt.toString(), ref: it.ref, coba: 0 }); }
 }
-
+async function kr(user, j, amt, ref) { enqueue([{ user, j, amt, ref }]); return true; }
+async function kirimAntrean() {
+  const Q = S.kreditAntre || []; if (!Q.length) return;
+  if (Date.now() - (S.kreditFlush || 0) < FLUSH_MS && Q.length < FLUSH_MIN) return;
+  S.kreditFlush = Date.now();
+  const items = Q.map((x) => ({ user: x.user, j: x.j, amt: b(x.amt), ref: x.ref, coba: x.coba || 0 }));
+  const g = await krBatch(items);
+  const sisa = [];
+  items.forEach((it, i) => {
+    if (!g.has(i)) return;
+    if (it.coba + 1 >= 48) { log('kredit antrean menyerah', it.j, it.user); return; }
+    sisa.push({ user: it.user, j: it.j, amt: it.amt.toString(), ref: it.ref, coba: it.coba + 1 });
+  });
+  S.kreditAntre = sisa;
+  log('antrean kredit dikirim', items.length - sisa.length, 'sisa', sisa.length);
+}
 
 // ---------- batas per akun per hari (jalur kredit) ----------
 // Param 'batasAkun' tiap jalur (INDC baru per akun per hari), diatur di Panel Dev. 0 = tanpa batas.
@@ -268,8 +284,8 @@ async function kreditStake(id, user, usdt, price) {
       const total = usdtToIndc(usdt.mul(pct).div(BPS), price);
       const each = total.div(ikut.length);
       const items = ikut.map((up) => ({ user: up, j: 1, amt: each, harga: price, ref: ethers.utils.id('J1:' + id + ':' + up) }));
-      const g = await krBatch(items);
-      items.forEach((it, i) => { if (g.has(i)) ok = false; else log('J1', it.user, ethers.utils.formatUnits(each, 18)); });
+      enqueue(items);
+      items.forEach((it) => log('J1 antre', it.user, ethers.utils.formatUnits(each, 18)));
     }
   }
   return ok;
@@ -332,8 +348,7 @@ async function tenorHarian(today) {
     const amt = usdtToIndc(b(st.usdt).mul(bps).div(BPS), price);
     items.push({ user: st.user, j: 3, amt, ref: ethers.utils.id('J3T:' + id + ':' + today) }); ids.push(id);
   }
-  const g = await krBatch(items);
-  ids.forEach((id, i) => { if (g.has(i)) sisa.push(id); });
+  enqueue(items);
   S.tenorSisa = sisa;
   if (!sisa.length) { S.lastTenor = today; log('tenor harian selesai', today); }
   else if (++S.tenorCoba >= 720) { S.lastTenor = today; log('tenor menyerah', sisa.join(',')); }
@@ -369,10 +384,8 @@ async function cairkan6() {
     const layak = saldo.lt(p.amount) ? saldo : b(p.amount);      // yang masih ditahan
     const bonus = layak.mul(pct).div(BPS);
     if (bonus.gt(0)) {
-      const a6 = [{ user: p.user, j: 6, amt: bonus, ref: ethers.utils.id('J6:' + p.ref) }];
-      if (!(await terapkanBatasAkun(a6, [0])).length) continue;     // batas akun hari ini penuh
-      try { await send(jalur.kredit(p.user, 6, a6[0].amt, a6[0].ref)); catatAkun(a6[0]); log('J6', p.user, ethers.utils.formatUnits(a6[0].amt, 18)); }
-      catch (e) { log('J6 gagal', p.ref, e.reason || e.message); sisa.push(p); }
+      enqueue([{ user: p.user, j: 6, amt: bonus, ref: ethers.utils.id('J6:' + p.ref) }]);
+      log('J6 antre', p.user, ethers.utils.formatUnits(bonus, 18));
     }
   }
   S.pending6 = sisa;
@@ -502,6 +515,7 @@ async function siklus() {
   await langkah('scanAntre', () => scanAntre(head));
   await langkah('cairkan6', () => cairkan6());
   await langkah('ulangKredit', () => ulangKredit());
+  await langkah('kirimKredit', () => kirimAntrean());
   if (Date.now() - (S.bnbCek || 0) > 3600e3) {
     S.bnbCek = Date.now();
     try { const bal = await provider.getBalance(wallet.address); if (bal.lt(ethers.utils.parseEther('0.005'))) log('PERINGATAN: BNB keeper rendah', ethers.utils.formatEther(bal)); } catch (e) {}
