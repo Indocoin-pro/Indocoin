@@ -338,6 +338,7 @@ async function muatJalur() {
   for (let j = 1; j <= 11; j++) {
     let on = DEMO ? j !== 9 : false;
     if (!DEMO) { try { on = await rc.aktif(j); } catch (e) {} }
+    if (j === 2 && !DEMO) { try { on = !(await rc.param(2, key32('tahan'))).gt(0); } catch (e) {} }   // J2: HIDUP/MATI = tahan diam-diam, kontrak tetap aktif
     const ket = j === 9 ? 'menunggu Bazar' : j === 4 ? 'baru layanan PPOB' : '';
     html += `<div class="row"><div class="n">${j}. ${NAMA[j]}${ket ? `<small>${ket}</small>` : ''}</div><button class="sw ${on ? 'hidup' : 'mati'}" onclick="toggle(${j},${!on})">${on ? 'HIDUP' : 'MATI'}</button></div>`;
   }
@@ -358,7 +359,7 @@ function simpan(id) {
   if (d.unit === 'pct' && !d.bps) raw = parse(s, 2);
   kirim(() => d.set(raw), 'Tersimpan').then(() => { document.getElementById(id + 'i').value = ''; });
 }
-function toggle(j, on) { kirim(() => wc.setAktif(j, on), `Jalur ${j} ${on ? 'dihidupkan' : 'dimatikan'}`); }
+function toggle(j, on) { if (j === 2) { kirim(() => wc.setParam(2, key32('tahan'), on ? 0n : 1n), `Jalur 2 ${on ? 'dihidupkan' : 'dimatikan'}`); return; } kirim(() => wc.setAktif(j, on), `Jalur ${j} ${on ? 'dihidupkan' : 'dimatikan'}`); }
 function paramBebas() {
   const j = parseInt(document.getElementById('pbJalur').value), k = document.getElementById('pbKunci').value.trim(), v = document.getElementById('pbNilai').value.trim();
   if (!(j >= 1 && j <= 11) || !k || !/^\d+$/.test(v)) { toast('Isi jalur, kunci, dan nilai angka'); return; }
@@ -527,7 +528,7 @@ async function mMuatPublik() {
   }
   const a = [];
   IKUT_JALUR.forEach((j) => a.push(ri.totalIkut(j).then((v) => { M.tot[j] = Number(v); }).catch(() => {})));
-  for (let j = 1; j <= 11; j++) a.push(rc.aktif(j).then((v) => { M.aktif[j] = v; }).catch(() => {}));
+  for (let j = 1; j <= 11; j++) a.push(rc.aktif(j).then((v) => { M.aktif[j] = j === 2 ? true : v; }).catch(() => {}));
   PARAM.forEach(([j, k]) => a.push(rc.param(j, key32(k)).then((v) => { M.p[j + k] = BigInt(v.toString()); }).catch(() => {})));
   TUKAR.forEach((j) => a.push(Promise.all([rc.maxSlot(j), rc.maxPerOrang(j), rc.jedaHari(j), rc.rasioTetap(j), rc.rasioMin(j)]).then((r) => { M.t[j] = { slot: BigInt(r[0]), max: BigInt(r[1]), jeda: BigInt(r[2]), tetap: BigInt(r[3]), min: BigInt(r[4]) }; }).catch(() => {})));
   a.push((async () => { const pc = new ethers.Contract(PAIR_ADDR, ABI_PAIR, provRead); const [rs, t0, ts] = await Promise.all([pc.getReserves(), pc.token0(), pc.totalSupply()]); M.pair = { rU: BigInt((t0.toLowerCase() === USDT_ADDR.toLowerCase() ? rs[0] : rs[1]).toString()), ts: BigInt(ts.toString()) }; })().catch(() => {}));

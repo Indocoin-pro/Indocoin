@@ -59,6 +59,13 @@ const provider = new ethers.providers.FallbackProvider(
   RPCS.map((u, i) => ({ provider: new ethers.providers.StaticJsonRpcProvider(u, 56), priority: i + 1, weight: 1, stallTimeout: 1500 })), 1);
 const wallet = new ethers.Wallet(process.env.KEEPER_PK, provider);
 const jalur = new ethers.Contract(JALUR, ABI_JALUR, wallet);
+// pembacaan langsung (tanpa FallbackProvider) untuk cek ref; lempar error bila 3x gagal
+const jalurBaca = new ethers.Contract(JALUR, ABI_JALUR, new ethers.providers.StaticJsonRpcProvider(process.env.RPC_URL || RPCS[0], 56));
+async function refPakai(ref) {
+  let err;
+  for (let k = 0; k < 3; k++) { try { return await jalurBaca.refDipakai(ref); } catch (e) { err = e; await new Promise((r) => setTimeout(r, 500)); } }
+  throw err;
+}
 const pair = new ethers.Contract(PAIR, ABI_PAIR, provider);
 const ikutC = new ethers.Contract(IKUT, ABI_IKUT, provider);
 // aturan IKUT: masa 7 hari, jeda 24 jam, saldo vesting minimal 500 INDC (lihat keeper-aturan.js)
@@ -139,7 +146,7 @@ async function krBatch(items) {
   const gagal = new Set(); const todo = []; const lihat = new Set();
   for (let i = 0; i < items.length; i++) {
     if (lihat.has(items[i].ref)) continue; lihat.add(items[i].ref);   // ref kembar dalam satu daftar: cukup sekali
-    try { if (await jalur.refDipakai(items[i].ref)) continue; } catch (e) {}
+    try { if (await refPakai(items[i].ref)) continue; } catch (e) { log('cek ref gagal, ditunda', items[i].user, e.reason || e.message); gagal.add(i); continue; }
     todo.push(i);
   }
   todo.splice(0, todo.length, ...(await terapkanBatasAkun(items, todo)));
@@ -159,7 +166,11 @@ async function krBatch(items) {
       for (const i of idx) {
         const it = items[i];
         try { await send(jalur.kredit(it.user, it.j, it.amt, it.ref)); catatAkun(it); }
-        catch (e) { log('kredit gagal jalur', it.j, it.user, e.reason || e.message); gagal.add(i); }
+        catch (e) {
+          let sudah = false; try { sudah = await refPakai(it.ref); } catch (x) {}
+          if (sudah) log('ref sudah dipakai, dianggap selesai', it.j, it.user);
+          else { log('kredit gagal jalur', it.j, it.user, e.reason || e.message); gagal.add(i); }
+        }
       }
     }
   }
@@ -180,6 +191,11 @@ async function kirimJ2(today) {
 async function hitungJ2(today) {
   if (S.lastJ2 === today) return;
   const day = today - 1;
+  // ditahan dari Panel Dev (param 2/tahan = 1): tidak ada eksekusi; hari ini dilewati, tidak dibayar belakangan
+  if ((await jalur.param(2, key('tahan'))).gt(0)) {
+    if (S.j2TahanLog !== today) { log('J2 ditahan (Panel Dev), hari', day, 'dilewati'); S.j2TahanLog = today; }
+    S.j2Plan = null; S.lastJ2 = today; return;
+  }
   if (S.j2Plan && S.j2Plan.day === day && S.j2Plan.sisa.length) { await kirimJ2(today); return; }
   if (!(await jalur.aktif(2))) { log('J2 mati, dilewati'); S.lastJ2 = today; return; }
   const net = b(S.net[String(day)] || 0);
