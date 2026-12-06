@@ -140,6 +140,7 @@ async function kr(user, j, amt, ref) {
   try { if (await jalur.refDipakai(ref)) return true; } catch (e) {}
   const arr = [{ user, j, amt, ref }];
   if (!(await terapkanBatasAkun(arr, [0])).length) return true;     // batas akun hari ini penuh: dianggap beres
+  if (!(await terapkanBatasNilai(arr, [0])).length) return true;     // nilai vesting habis: dianggap beres
   try { await send(jalur.kredit(user, j, arr[0].amt, ref)); catatAkun(arr[0]); return true; }
   catch (e) { log('kredit gagal jalur', j, user, e.reason || e.message); return false; }
 }
@@ -176,27 +177,29 @@ function catatAkun(it) { if (it.ekstra) catatNilai(it); const A = akunBaca(); co
 // Tiap kredit memakai nilai = INDC x harga. Bagian di atas patokan dicatat sebagai 'ekstra' di berkas lokal.
 // Kredit dipotong/dihentikan bila nilai kredit melebihi sisa (hak x patokan - ekstra).
 const NILAI_FILE = process.env.NILAI_FILE || './nilai-state.json';
-const NILAI_JALUR = [1];
+const NILAI_JALUR = [1, 2, 3, 4, 6, 8, 9];   // semua jalur kredit; jatah nilai dipakai bersama
 function nilaiBaca() { try { return JSON.parse(fs.readFileSync(NILAI_FILE, 'utf8')); } catch (e) { return { v: {} }; } }
 function nilaiTulis(o) { try { fs.writeFileSync(NILAI_FILE, JSON.stringify(o)); } catch (e) {} }
 async function patokanUsd() { const p = await jalur.param(1, key('patokan')); return p.isZero() ? b('20000000000000000') : p; }
 async function terapkanBatasNilai(items, todo) {
   const N = nilaiBaca(); const pat = await patokanUsd(); const lolos = []; const lokal = {};
+  let harga0 = b(0); try { harga0 = await jalur.hargaRef(); } catch (e) {}
   for (const i of todo) {
     const it = items[i];
-    if (!NILAI_JALUR.includes(it.j) || !it.harga) { lolos.push(i); continue; }
+    const harga = it.harga || harga0;
+    if (!NILAI_JALUR.includes(it.j) || harga.isZero()) { lolos.push(i); continue; }
     const k = String(it.user).toLowerCase();
     const hak = await jalur.hak(it.user);
     const pakai = b(N.v[k] || '0').add(lokal[k] || b(0));
     const nilaiHak = hak.mul(pat).div(E18);
     const sisa = nilaiHak.gt(pakai) ? nilaiHak.sub(pakai) : b(0);
     let amt = it.amt;
-    if (amt.mul(it.harga).div(E18).gt(sisa)) amt = sisa.mul(E18).div(it.harga);
+    if (amt.mul(harga).div(E18).gt(sisa)) amt = sisa.mul(E18).div(harga);
     if (amt.isZero()) { log('nilai vesting habis jalur', it.j, it.user, ', dilewati'); continue; }
     if (amt.lt(it.amt)) log('nilai vesting jalur', it.j, it.user, 'dipotong ke', ethers.utils.formatUnits(amt, 18));
-    const ekstra = it.harga.gt(pat) ? amt.mul(it.harga.sub(pat)).div(E18) : b(0);
+    const ekstra = harga.gt(pat) ? amt.mul(harga.sub(pat)).div(E18) : b(0);
     items[i] = Object.assign({}, it, { amt, ekstra });
-    lokal[k] = (lokal[k] || b(0)).add(amt.mul(it.harga).div(E18));
+    lokal[k] = (lokal[k] || b(0)).add(amt.mul(harga).div(E18));
     lolos.push(i);
   }
   return lolos;

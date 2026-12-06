@@ -137,7 +137,41 @@ async function terapkanBatasAkun(items, todo) {
   }
   return lolos;
 }
-function catatAkun(it) { const A = akunBaca(); const k = akunKunci(it.j, it.user); A.v[k] = b(A.v[k] || '0').add(it.amt).toString(); akunTulis(A); }
+function catatAkun(it) { if (it.ekstra) catatNilai(it); const A = akunBaca(); const k = akunKunci(it.j, it.user); A.v[k] = b(A.v[k] || '0').add(it.amt).toString(); akunTulis(A); }
+
+// ---------- batas NILAI vesting (jalur 1; jalur lain menyusul satu per satu) ----------
+// Nilai vesting member = hak di kontrak x patokan (param jalur1/patokan, 1e18 USDT; kosong = $0,02).
+// Tiap kredit memakai nilai = INDC x harga. Bagian di atas patokan dicatat sebagai 'ekstra' di berkas lokal.
+// Kredit dipotong/dihentikan bila nilai kredit melebihi sisa (hak x patokan - ekstra).
+const NILAI_FILE = process.env.NILAI_FILE || './nilai-state.json';
+const NILAI_JALUR = [1, 2, 3, 4, 6, 8, 9];   // semua jalur kredit; jatah nilai dipakai bersama
+function nilaiBaca() { try { return JSON.parse(fs.readFileSync(NILAI_FILE, 'utf8')); } catch (e) { return { v: {} }; } }
+function nilaiTulis(o) { try { fs.writeFileSync(NILAI_FILE, JSON.stringify(o)); } catch (e) {} }
+async function patokanUsd() { const p = await jalur.param(1, key('patokan')); return p.isZero() ? b('20000000000000000') : p; }
+async function terapkanBatasNilai(items, todo) {
+  const N = nilaiBaca(); const pat = await patokanUsd(); const lolos = []; const lokal = {};
+  let harga0 = b(0); try { harga0 = await jalur.hargaRef(); } catch (e) {}
+  for (const i of todo) {
+    const it = items[i];
+    const harga = it.harga || harga0;
+    if (!NILAI_JALUR.includes(it.j) || harga.isZero()) { lolos.push(i); continue; }
+    const k = String(it.user).toLowerCase();
+    const hak = await jalur.hak(it.user);
+    const pakai = b(N.v[k] || '0').add(lokal[k] || b(0));
+    const nilaiHak = hak.mul(pat).div(E18);
+    const sisa = nilaiHak.gt(pakai) ? nilaiHak.sub(pakai) : b(0);
+    let amt = it.amt;
+    if (amt.mul(harga).div(E18).gt(sisa)) amt = sisa.mul(E18).div(harga);
+    if (amt.isZero()) { log('nilai vesting habis jalur', it.j, it.user, ', dilewati'); continue; }
+    if (amt.lt(it.amt)) log('nilai vesting jalur', it.j, it.user, 'dipotong ke', ethers.utils.formatUnits(amt, 18));
+    const ekstra = harga.gt(pat) ? amt.mul(harga.sub(pat)).div(E18) : b(0);
+    items[i] = Object.assign({}, it, { amt, ekstra });
+    lokal[k] = (lokal[k] || b(0)).add(amt.mul(harga).div(E18));
+    lolos.push(i);
+  }
+  return lolos;
+}
+function catatNilai(it) { const N = nilaiBaca(); const k = String(it.user).toLowerCase(); N.v[k] = b(N.v[k] || '0').add(it.ekstra).toString(); nilaiTulis(N); }
 
 // kredit banyak peserta sekaligus (kreditBatch, dikelompokkan per jalur, maks BATCH per transaksi).
 // items: [{user,j,amt,ref}]. Mengembalikan Set indeks yang GAGAL (akan diulang). Kelompok yang gagal dicoba satu per satu.
@@ -150,6 +184,7 @@ async function krBatch(items) {
     todo.push(i);
   }
   todo.splice(0, todo.length, ...(await terapkanBatasAkun(items, todo)));
+  todo.splice(0, todo.length, ...(await terapkanBatasNilai(items, todo)));
   const grup = {};
   for (const i of todo) (grup[items[i].j] = grup[items[i].j] || []).push(i);
   for (const j of Object.keys(grup)) {
