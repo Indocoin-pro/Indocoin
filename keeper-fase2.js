@@ -25,7 +25,7 @@ const NEW = '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41';
 const IKUT = '0x9Cb26260B418D61bE68aa21a61721EB8c61093bD';
 const STATE_FILE = process.env.STATE_FILE2 || './keeper2-state.json';
 const CHUNK = 10;                 // batas getLogs paket gratis Alchemy
-const LOOP_MS = 60 * 1000;
+const LOOP_MS = Number(process.env.LOOP_MS || 600 * 1000);   // siklus tiap 10 menit (hemat CU Alchemy)
 const JAM_HITUNG = 10 * 60;       // jalan setelah 00:10 WIB (keeper fase 1 jalan 00:02, supaya nonce tidak tabrakan)
 
 const ABI_JALUR = [

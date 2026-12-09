@@ -72,8 +72,12 @@ module.exports = function buatAturan({ provider, jalur, stateFile, log, bacaSaja
     let jumlahEvent = 0;
     try {
       const logs = [];
-      for (let f = from; f <= head; f += CHUNK) {
-        logs.push(...await provider.getLogs({ address: IKUT, fromBlock: f, toBlock: Math.min(f + CHUNK - 1, head), topics: [[T_IKUT, T_KELUAR]] }));
+      // paket adaptif: mulai besar (hemat panggilan), turun bila RPC menolak, minimal CHUNK
+      let size = Number(process.env.CHUNK_MAX || 2000); let f = from;
+      while (f <= head) {
+        const to = Math.min(f + size - 1, head);
+        try { logs.push(...await provider.getLogs({ address: IKUT, fromBlock: f, toBlock: to, topics: [[T_IKUT, T_KELUAR]] })); f = to + 1; }
+        catch (e) { if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
       }
       logs.sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
       for (const l of logs) {

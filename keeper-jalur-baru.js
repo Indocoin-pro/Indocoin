@@ -20,7 +20,7 @@ const NEW = '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41';
 const IKUT = '0x9Cb26260B418D61bE68aa21a61721EB8c61093bD';   // catatan IKUT per jalur
 const STATE_FILE = process.env.STATE_FILE || './keeper-state.json';
 const CHUNK = 10;            // blok per getLogs (batas paket gratis Alchemy)
-const LOOP_MS = 60 * 1000;   // siklus tiap 1 menit
+const LOOP_MS = Number(process.env.LOOP_MS || 600 * 1000);   // siklus tiap 10 menit (hemat CU Alchemy)
 
 const ABI_JALUR = [
   'function kredit(address user,uint8 jalur,uint256 jumlah,bytes32 ref)',
