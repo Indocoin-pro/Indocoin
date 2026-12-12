@@ -103,10 +103,107 @@ async function signQuoteWithIndcPrice(orderId, productCode, modalUsdt, profitUsd
   return signature;
 }
 
+// ═══════════════════════════════════════════════════════════════
+//  KONTRAK PPOBGatewayV2 — quote multi-token (USDT, BNB, BTC, INDC)
+// ═══════════════════════════════════════════════════════════════
+// Alamat tetap (BSC mainnet), sama persis dengan yang ditanam di kontrak V2.
+const V2_TOKEN = {
+  usdt: '0x55d398326f99059fF775485246999027B3197955',
+  bnb:  '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c', // WBNB (kontrak membungkus BNB otomatis)
+  btc:  '0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c', // BTCB
+  indc: '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41',
+};
+const PANCAKE_V2_ROUTER = '0x10ED43C718714eb63d5aA57B78B54704E256024E';
+const routerContract = new ethers.Contract(
+  PANCAKE_V2_ROUTER,
+  ['function getAmountsOut(uint256 amountIn, address[] path) view returns (uint256[] amounts)'],
+  readProvider
+);
+const erc20DecimalsAbi = ['function decimals() view returns (uint8)'];
+
+// Cadangan untuk BNB/BTC: jumlah yang diminta dari member dilebihkan sedikit
+// supaya setelah ditukar ke USDT (biaya pool + slippage) nilainya tetap cukup.
+// Default 1.5% (150 bps). Bisa diubah lewat .env: QUOTE_SWAP_BUFFER_BPS
+const SWAP_BUFFER_BPS = BigInt(process.env.QUOTE_SWAP_BUFFER_BPS || '150');
+
+const _decCache = {};
+async function desimalToken(addr) {
+  const k = addr.toLowerCase();
+  if (_decCache[k] != null) return _decCache[k];
+  const d = Number(await new ethers.Contract(addr, erc20DecimalsAbi, readProvider).decimals());
+  _decCache[k] = d;
+  return d;
+}
+
+// Cache harga 10 detik — supaya banyak orang minta quote bersamaan tidak
+// membanjiri RPC. Quote sendiri berlaku QUOTE_VALIDITY_SECONDS.
+const _priceCache = {};
+/**
+ * Harga 1 token dalam USDT (18 desimal), dari pool PancakeSwap V2 saat ini.
+ * Dipakai untuk BNB, BTC, dan INDC.
+ */
+async function hargaTokenUsdt(addr) {
+  const k = addr.toLowerCase();
+  const c = _priceCache[k];
+  if (c && Date.now() - c.t < 10000) return c.v;
+  const dec = await desimalToken(addr);
+  const one = 10n ** BigInt(dec);
+  const out = await routerContract.getAmountsOut(one, [addr, V2_TOKEN.usdt]);
+  const v = out[1];
+  if (v <= 0n) throw new Error('harga token 0 dari pool');
+  _priceCache[k] = { v, t: Date.now() };
+  return v;
+}
+
+/**
+ * Hitung jumlah token yang harus dibayar member untuk nilai usdValue (USD,
+ * 18 desimal = modal + profit).
+ *  - USDT : persis usdValue
+ *  - BNB/BTC : harga pool + cadangan SWAP_BUFFER_BPS
+ *  - INDC : harga pool saat ini (INDC ditampung, tidak dijual, tanpa cadangan)
+ * @returns {{token:string, amountIn:bigint, decimals:number, priceUsdt:bigint|null}}
+ */
+async function hitungJumlahBayarV2(metode, usdValue) {
+  const token = V2_TOKEN[metode];
+  if (!token) throw new Error('metode bayar tidak dikenal: ' + metode);
+  if (metode === 'usdt') {
+    return { token, amountIn: usdValue, decimals: 18, priceUsdt: null };
+  }
+  const dec = await desimalToken(token);
+  const price = await hargaTokenUsdt(token);
+  let amountIn = (usdValue * (10n ** BigInt(dec))) / price;
+  if (metode === 'bnb' || metode === 'btc') {
+    amountIn = (amountIn * (10000n + SWAP_BUFFER_BPS)) / 10000n;
+  }
+  // pembulatan ke atas 1 satuan terkecil supaya tidak kurang
+  amountIn += 1n;
+  return { token, amountIn, decimals: dec, priceUsdt: price };
+}
+
+/**
+ * Tanda tangan quote untuk PPOBGatewayV2 — HARUS identik dengan _checkQuote
+ * di kontrak:
+ *   keccak256(abi.encodePacked(orderId, productCode, msg.sender, token,
+ *     amountIn, modalUsdt, profitUsdt, expiry, address(this), block.chainid))
+ * lalu personal_sign. "wallet" = alamat member yang akan mengirim transaksi
+ * (msg.sender) — quote hanya sah untuk wallet itu.
+ */
+async function signQuoteV2(orderId, productCode, wallet, token, amountIn, modalUsdt, profitUsdt, expiry, contractAddress) {
+  const messageHash = ethers.solidityPackedKeccak256(
+    ['bytes32', 'bytes32', 'address', 'address', 'uint256', 'uint256', 'uint256', 'uint256', 'address', 'uint256'],
+    [orderId, productCode, wallet, token, amountIn, modalUsdt, profitUsdt, expiry, contractAddress, 56]
+  );
+  return priceSignerWallet.signMessage(ethers.getBytes(messageHash));
+}
+
 module.exports = {
   hitungHargaJual,
   signQuote,
   signQuoteWithIndcPrice,
   ambilHargaIndcLive,
+  V2_TOKEN,
+  hargaTokenUsdt,
+  hitungJumlahBayarV2,
+  signQuoteV2,
   priceSignerAddress: priceSignerWallet.address,
 };

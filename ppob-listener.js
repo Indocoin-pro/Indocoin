@@ -45,15 +45,20 @@ function saveLastProcessedBlock(blockNumber) {
 async function handleOrder(order) {
   console.log(`\n[ppob-listener] Order baru terdeteksi: ${order.orderId}`);
   console.log(`  Produk       : ${order.productCode}`);
-  console.log(`  Metode bayar : ${order.method}`);
+  console.log(`  Metode bayar : ${order.method}${order.versi === 2 ? ' (kontrak V2)' : ''}`);
   console.log(`  Tx hash      : ${order.txHash}`);
 
   // Cek apakah kontrak sedang di-pause (jaga-jaga; seharusnya event
   // OrderCreated tidak akan muncul kalau paused, tapi tetap divalidasi)
-  const paused = await blockchain.isPaused();
-  if (paused) {
-    console.warn(`[ppob-listener] Kontrak sedang paused, order ${order.orderId} dilewati untuk sementara.`);
-    return;
+  // Kontrak LAMA: pause dianggap menunda pemrosesan (perilaku asli).
+  // Kontrak V2: jeda hanya menutup order BARU; order yang sudah tercatat
+  // tetap harus diproses & dilaporkan, jadi tidak dilewati.
+  if (order.versi !== 2) {
+    const paused = await blockchain.isPausedFor(1);
+    if (paused) {
+      console.warn(`[ppob-listener] Kontrak lama sedang paused, order ${order.orderId} dilewati untuk sementara.`);
+      return;
+    }
   }
 
   // Ambil nomor tujuan dari database — WAJIB sudah didaftarkan frontend
@@ -292,11 +297,14 @@ async function main() {
   console.log('═══════════════════════════════════════════');
   console.log('  INDOCOIN PPOB Listener — Starting');
   console.log('═══════════════════════════════════════════');
-  console.log(`  PPOBGateway  : ${process.env.PPOB_GATEWAY_ADDRESS}`);
+  console.log(`  PPOBGateway  : ${process.env.PPOB_GATEWAY_ADDRESS} (lama)`);
+  console.log(`  PPOBGatewayV2: ${blockchain.PPOB_V2_ADDRESS}`);
   console.log(`  RPC          : ${process.env.RPC_URL}`);
 
-  const paused = await blockchain.isPaused();
-  console.log(`  Status pause : ${paused ? 'PAUSED (order baru diblokir)' : 'AKTIF'}`);
+  const pausedLama = await blockchain.isPausedFor(1);
+  const pausedV2 = await blockchain.isPausedFor(2);
+  console.log(`  Pause lama   : ${pausedLama ? 'PAUSED' : 'AKTIF'}`);
+  console.log(`  Pause V2     : ${pausedV2 ? 'PAUSED (order baru diblokir)' : 'AKTIF'}`);
   console.log('═══════════════════════════════════════════\n');
 
   // 1. Tangkap order yang mungkin terjadi selagi listener offline

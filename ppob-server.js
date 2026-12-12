@@ -160,6 +160,55 @@ app.post('/api/quote', async (req, res) => {
     const expiry = Math.floor(Date.now() / 1000) + QUOTE_VALIDITY_SECONDS;
     const productCodeBytes32 = encodeProductCode(kodeProduk);
 
+    // ═══════════════════════════════════════════════════════════
+    //  KONTRAK BARU (PPOBGatewayV2) — dipilih lewat body { versi: 2 }.
+    //  metode: 'usdt' | 'bnb' | 'btc' | 'indc'. Tanpa "versi: 2" alur
+    //  lama di bawah dipakai persis seperti sebelumnya.
+    // ═══════════════════════════════════════════════════════════
+    if (req.body.versi === 2) {
+      const metodeV2 = String(metode || 'usdt').toLowerCase();
+      if (!['usdt', 'bnb', 'btc', 'indc'].includes(metodeV2)) {
+        return res.status(400).json({ error: 'metode harus usdt, bnb, btc, atau indc' });
+      }
+      if (metodeV2 === 'indc' && !INDC_PAYMENT_ENABLED) {
+        return res.status(403).json({ error: 'Pembayaran pakai INDC sementara ditutup.' });
+      }
+      if (!wallet || !ethers.isAddress(wallet)) {
+        return res.status(400).json({ error: 'wallet wajib diisi dengan alamat yang valid' });
+      }
+      const usdValue = modalUsdt + profitUsdt;
+      const bayar = await pricing.hitungJumlahBayarV2(metodeV2, usdValue);
+      const sigV2 = await pricing.signQuoteV2(
+        orderId,
+        productCodeBytes32,
+        ethers.getAddress(wallet),
+        bayar.token,
+        bayar.amountIn,
+        modalUsdt,
+        profitUsdt,
+        expiry,
+        blockchain.PPOB_V2_ADDRESS
+      );
+      return res.json({
+        versi: 2,
+        metode: metodeV2,
+        contract: blockchain.PPOB_V2_ADDRESS,
+        orderId,
+        productCode: productCodeBytes32,
+        token: bayar.token,
+        tokenDecimals: bayar.decimals,
+        amountIn: bayar.amountIn.toString(),
+        priceUsdt: bayar.priceUsdt != null ? bayar.priceUsdt.toString() : null,
+        hargaModal: hargaModalUntukQuote,
+        hargaJual,
+        fee: feeUntukQuote,
+        modalUsdt: modalUsdt.toString(),
+        profitUsdt: profitUsdt.toString(),
+        expiry,
+        signature: sigV2,
+      });
+    }
+
     let signature, indcPriceUsdt = null;
 
     if (metode === 'indc') {

@@ -24,6 +24,24 @@ const PPOB_GATEWAY_ABI = [
 const PAYMENT_METHOD = { 0: 'USDT', 1: 'PLATFORM_INDC', 2: 'EXTERNAL_INDC' };
 const ORDER_STATUS = { 0: 'CREATED', 1: 'SUCCESS', 2: 'REFUNDED' };
 
+// ── Kontrak PPOBGatewayV2 (baru) ─────────────────────────────────
+const PPOB_V2_ADDRESS = process.env.PPOB_GATEWAY_V2_ADDRESS || '0x3325c704bD1A6Be812EFBD6DF404EC721b22C7B0';
+const PPOB_V2_ABI = [
+  'event OrderCreated(bytes32 indexed orderId, address indexed user, bytes32 indexed productCode, uint8 method, uint256 amountPaid, uint256 modalUsdt, uint256 profitUsdt)',
+  'event OrderToken(bytes32 indexed orderId, address token)',
+  'event OrderSucceeded(bytes32 indexed orderId)',
+  'event OrderRefunded(bytes32 indexed orderId, bool byTimeout)',
+  'event SwapHeld(bytes32 indexed orderId)',
+  'event BuybackExecuted(uint256 usdtSpent, uint256 indcReceived)',
+  'function reportOrderSuccess(bytes32 orderId) external',
+  'function reportOrderFailed(bytes32 orderId) external',
+  'function getOrder(bytes32 orderId) external view returns (tuple(address user, bytes32 productCode, uint8 method, uint256 amountPaid, uint256 modalUsdt, uint256 profitUsdt, uint8 status, uint256 createdAt, address token, bool held))',
+  'function paused() external view returns (bool)',
+  'function getStatus() external view returns (tuple(uint256 modalClaimable, uint256 marginPending, uint256 cadangan, uint256 cadanganReserved, uint256 cadanganFree, uint256 usdtBalance, uint256 buybackBps, uint256 minFlush, uint256 flushCooldown, uint256 lastFlush, uint256 totalBuybackIndc, uint256 fiatDailyCap, uint256 fiatDrawnToday, uint256 maxIndcOrderUsd, bool paused, bool fiatEnabled))',
+];
+// Metode di kontrak V2: 0 USDT, 1 tukar BNB/BTC ke USDT, 2 INDC, 3 Rupiah
+const PAYMENT_METHOD_V2 = { 0: 'USDT', 1: 'SWAP', 2: 'INDC_V2', 3: 'FIAT' };
+
 // staticNetwork: BSC Mainnet (chainId 56) — dipatri langsung supaya ethers
 // tidak mengirim request tambahan (eth_chainId + net_version) tiap kali
 // provider dibuat, mengurangi risiko kena rate limit RPC publik.
@@ -33,11 +51,18 @@ const provider = new ethers.JsonRpcProvider(process.env.RPC_URL, {
 }, { staticNetwork: true });
 const backendWallet = new ethers.Wallet(process.env.BACKEND_OPERATOR_PRIVATE_KEY, provider);
 
-const contract = new ethers.Contract(
+// Kontrak LAMA — tetap dipantau selama masa peralihan supaya order yang
+// masih berjalan di sana tetap diselesaikan.
+const contractOld = new ethers.Contract(
   process.env.PPOB_GATEWAY_ADDRESS,
   PPOB_GATEWAY_ABI,
   backendWallet
 );
+// Kontrak BARU
+const contractV2 = new ethers.Contract(PPOB_V2_ADDRESS, PPOB_V2_ABI, backendWallet);
+
+// Kompatibilitas: kode lain yang memakai "contract" tetap dapat kontrak lama.
+const contract = contractOld;
 
 /** Ubah string kode produk (misal "TSEL5") jadi bytes32 untuk on-chain */
 function encodeProductCode(str) {
@@ -53,124 +78,192 @@ function decodeProductCode(bytes32Value) {
   }
 }
 
+function _mapEventOrder(args, txHash, versi) {
+  const map = versi === 2 ? PAYMENT_METHOD_V2 : PAYMENT_METHOD;
+  return {
+    orderId: args.orderId,
+    user: args.user,
+    productCode: decodeProductCode(args.productCode),
+    method: map[Number(args.method)] || 'UNKNOWN',
+    amountPaid: args.amountPaid,
+    modalUsdt: args.modalUsdt,
+    profitUsdt: args.profitUsdt,
+    txHash,
+    versi,
+  };
+}
+
 /**
- * Dengarkan event OrderCreated secara real-time.
+ * Dengarkan event OrderCreated secara real-time dari KEDUA kontrak
+ * (lama dan baru).
  * @param {Function} onOrderCreated  callback(orderData)
  */
 function listenForOrders(onOrderCreated) {
-  contract.on('OrderCreated', (orderId, user, productCodeBytes, method, amountPaid, modalUsdt, profitUsdt, event) => {
-    onOrderCreated({
-      orderId,
-      user,
-      productCode: decodeProductCode(productCodeBytes),
-      method: PAYMENT_METHOD[method] || 'UNKNOWN',
-      amountPaid,
-      modalUsdt,
-      profitUsdt,
-      txHash: event.log.transactionHash,
-    });
+  contractOld.on('OrderCreated', (orderId, user, productCodeBytes, method, amountPaid, modalUsdt, profitUsdt, event) => {
+    onOrderCreated(_mapEventOrder(
+      { orderId, user, productCode: productCodeBytes, method, amountPaid, modalUsdt, profitUsdt },
+      event.log.transactionHash, 1));
+  });
+  contractV2.on('OrderCreated', (orderId, user, productCodeBytes, method, amountPaid, modalUsdt, profitUsdt, event) => {
+    onOrderCreated(_mapEventOrder(
+      { orderId, user, productCode: productCodeBytes, method, amountPaid, modalUsdt, profitUsdt },
+      event.log.transactionHash, 2));
   });
 
-  console.log('[blockchain.js] Mendengarkan event OrderCreated dari', process.env.PPOB_GATEWAY_ADDRESS);
+  console.log('[blockchain.js] Mendengarkan event OrderCreated dari', process.env.PPOB_GATEWAY_ADDRESS, '(lama) dan', PPOB_V2_ADDRESS, '(V2)');
 }
 
 /**
  * Ambil ulang riwayat event dari rentang blok tertentu — dipakai saat
  * listener baru start/restart, supaya order yang terjadi selagi backend
- * offline tetap tertangkap (bukan cuma event yang terjadi setelah listen
- * dimulai).
+ * offline tetap tertangkap. Memindai kontrak lama DAN baru.
  */
 async function getPastOrders(fromBlock, toBlock) {
-  // toBlock opsional (agar bisa scan per potongan kecil); default = blok terbaru
   const endBlock = toBlock !== undefined ? toBlock : await provider.getBlockNumber();
-  const events = await contract.queryFilter('OrderCreated', fromBlock, endBlock);
+  const [evOld, evV2] = await Promise.all([
+    contractOld.queryFilter('OrderCreated', fromBlock, endBlock),
+    contractV2.queryFilter('OrderCreated', fromBlock, endBlock),
+  ]);
+  return [
+    ...evOld.map((e) => _mapEventOrder(e.args, e.transactionHash, 1)),
+    ...evV2.map((e) => _mapEventOrder(e.args, e.transactionHash, 2)),
+  ];
+}
 
-  return events.map((event) => ({
-    orderId: event.args.orderId,
-    user: event.args.user,
-    productCode: decodeProductCode(event.args.productCode),
-    method: PAYMENT_METHOD[event.args.method] || 'UNKNOWN',
-    amountPaid: event.args.amountPaid,
-    modalUsdt: event.args.modalUsdt,
-    profitUsdt: event.args.profitUsdt,
-    txHash: event.transactionHash,
-  }));
+const ZERO_ADDR = /^0x0+$/;
+// Ingat order ini ada di kontrak mana (hindari panggilan RPC berulang)
+const _versiOrder = new Map();
+
+/**
+ * Cari order di kontrak baru dulu, lalu kontrak lama. Mengembalikan
+ * { versi, contract, order(raw) }. Kalau tidak ada di keduanya, getOrder
+ * kontrak lama melempar "Order tidak ditemukan" (perilaku lama dipertahankan).
+ */
+async function _cariOrder(orderId) {
+  const cached = _versiOrder.get(orderId);
+  if (cached === 2) return { versi: 2, contract: contractV2, order: await contractV2.getOrder(orderId) };
+  if (cached === 1) return { versi: 1, contract: contractOld, order: await contractOld.getOrder(orderId) };
+
+  const o2 = await contractV2.getOrder(orderId);
+  if (o2.user && !ZERO_ADDR.test(o2.user)) {
+    _versiOrder.set(orderId, 2);
+    return { versi: 2, contract: contractV2, order: o2 };
+  }
+  const o1 = await contractOld.getOrder(orderId); // melempar kalau tidak ada
+  _versiOrder.set(orderId, 1);
+  return { versi: 1, contract: contractOld, order: o1 };
 }
 
 async function getOnchainOrder(orderId) {
-  const order = await contract.getOrder(orderId);
+  const { versi, order } = await _cariOrder(orderId);
+  const map = versi === 2 ? PAYMENT_METHOD_V2 : PAYMENT_METHOD;
   return {
+    versi,
     user: order.user,
     productCode: decodeProductCode(order.productCode),
-    method: PAYMENT_METHOD[order.method],
+    method: map[Number(order.method)],
     amountPaid: order.amountPaid,
     modalUsdt: order.modalUsdt,
     profitUsdt: order.profitUsdt,
-    status: ORDER_STATUS[order.status],
+    status: ORDER_STATUS[Number(order.status)],
     createdAt: Number(order.createdAt),
+    token: versi === 2 ? order.token : null,
   };
 }
 
 /**
- * Lapor sukses ke kontrak. Dana didistribusikan (modal ke Operational
- * Wallet, profit ke 4 vault) OTOMATIS oleh kontrak setelah ini dipanggil.
+ * Lapor sukses ke kontrak yang tepat (lama/baru). Dana didistribusikan
+ * OTOMATIS oleh kontrak setelah ini dipanggil.
  */
 async function reportSuccess(orderId) {
-  const tx = await contract.reportOrderSuccess(orderId);
+  const { contract: c } = await _cariOrder(orderId);
+  const tx = await c.reportOrderSuccess(orderId);
   const receipt = await tx.wait();
   return receipt.hash;
 }
 
-/** Lapor gagal — kontrak otomatis refund penuh ke user. */
+/** Lapor gagal — kontrak otomatis refund penuh ke user (token yang sama). */
 async function reportFailed(orderId) {
-  const tx = await contract.reportOrderFailed(orderId);
+  const { contract: c } = await _cariOrder(orderId);
+  const tx = await c.reportOrderFailed(orderId);
   const receipt = await tx.wait();
   return receipt.hash;
 }
 
+/**
+ * Status pause. Listener hanya memproses order saat kontrak TIDAK dijeda;
+ * kontrak lama dan baru dicek masing-masing sesuai versi order (lihat
+ * isPausedFor). Fungsi ini tetap ada untuk kompatibilitas: true hanya kalau
+ * KEDUANYA dijeda.
+ */
 async function isPaused() {
-  return contract.paused();
+  const [a, b] = await Promise.all([contractOld.paused(), contractV2.paused()]);
+  return a && b;
 }
 
-/** Baca status Redemption Vault langsung dari kontrak (1x panggilan cepat, bukan scan riwayat) */
+async function isPausedFor(versi) {
+  return versi === 2 ? contractV2.paused() : contractOld.paused();
+}
+
+/**
+ * Statistik untuk /api/pool-stats. Memakai kontrak BARU:
+ *  - available = Cadangan USDT yang masih bebas (pengganti "Dana Likuid")
+ *  - buybackPending = margin yang menunggu ditukar/dibagi
+ */
 async function getRedemptionVaultStatus() {
-  const [available, reserved] = await contract.getRedemptionVaultStatus();
+  const s = await contractV2.getStatus();
   return {
-    available: Number(ethers.formatUnits(available, 18)),
-    reserved: Number(ethers.formatUnits(reserved, 18)),
+    available: Number(ethers.formatUnits(s.cadanganFree, 18)),
+    reserved: Number(ethers.formatUnits(s.cadanganReserved, 18)),
   };
 }
 
-/** Baca status pool Buyback/Burn yang masih menunggu ambang batas */
 async function getPoolStatus() {
-  const [buybackPending, burnPending, nextBuybackThreshold, nextBurnThreshold] = await contract.getPoolStatus();
+  const s = await contractV2.getStatus();
   return {
-    buybackPending: Number(ethers.formatUnits(buybackPending, 18)),
-    burnPending: Number(ethers.formatUnits(burnPending, 18)),
-    nextBuybackThreshold: Number(ethers.formatUnits(nextBuybackThreshold, 18)),
-    nextBurnThreshold: Number(ethers.formatUnits(nextBurnThreshold, 18)),
+    buybackPending: Number(ethers.formatUnits(s.marginPending, 18)),
+    burnPending: 0,
+    nextBuybackThreshold: Number(ethers.formatUnits(s.minFlush, 18)),
+    nextBurnThreshold: 0,
   };
 }
 
 /**
- * Dengarkan event BuybackExecuted secara real-time — dipakai buat
- * nambahin "Total Dibuyback Sejak Awal" ke database kita SETIAP KALI
- * kejadian, bukan hitung ulang seluruh riwayat tiap kali ditanya
- * (hindari scan blok besar yang rawan kena rate limit RPC).
+ * Dengarkan event BuybackExecuted dari kontrak BARU (kontrak lama sudah
+ * dicatat sebelumnya). INDC baru: desimal dibaca dari token.
  */
+let _indcDec = null;
+async function _desimalIndc() {
+  if (_indcDec != null) return _indcDec;
+  const t = new ethers.Contract('0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41', ['function decimals() view returns (uint8)'], provider);
+  _indcDec = Number(await t.decimals());
+  return _indcDec;
+}
+
 function listenForBuyback(onBuybackExecuted) {
-  contract.on('BuybackExecuted', (usdtSpent, indcReceived, event) => {
+  contractOld.on('BuybackExecuted', (usdtSpent, indcReceived, event) => {
     onBuybackExecuted({
       usdtSpent: Number(ethers.formatUnits(usdtSpent, 18)),
-      indcReceived: Number(ethers.formatUnits(indcReceived, 9)), // INDC = 9 desimal
+      indcReceived: Number(ethers.formatUnits(indcReceived, 9)), // INDC lama = 9 desimal
       txHash: event.log.transactionHash,
     });
   });
-  console.log('[blockchain.js] Mendengarkan event BuybackExecuted');
+  contractV2.on('BuybackExecuted', async (usdtSpent, indcReceived, event) => {
+    const dec = await _desimalIndc();
+    onBuybackExecuted({
+      usdtSpent: Number(ethers.formatUnits(usdtSpent, 18)),
+      indcReceived: Number(ethers.formatUnits(indcReceived, dec)),
+      txHash: event.log.transactionHash,
+    });
+  });
+  console.log('[blockchain.js] Mendengarkan event BuybackExecuted (lama + V2)');
 }
 
 module.exports = {
   contract,
+  contractOld,
+  contractV2,
+  PPOB_V2_ADDRESS,
   provider,
   listenForOrders,
   getPastOrders,
@@ -178,6 +271,7 @@ module.exports = {
   reportSuccess,
   reportFailed,
   isPaused,
+  isPausedFor,
   encodeProductCode,
   decodeProductCode,
   getRedemptionVaultStatus,
