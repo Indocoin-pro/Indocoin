@@ -79,7 +79,7 @@ const QUOTE_VALIDITY_SECONDS = 3 * 60; // 3 menit, sesuai kesepakatan
  * titik ini tidak bisa dilewati siapa pun, termasuk lewat panggilan
  * API langsung tanpa lewat website.
  */
-const INDC_PAYMENT_ENABLED = false;
+const INDC_PAYMENT_ENABLED = true;
 
 /**
  * Jendela cut off GLOBAL — 23:30 sampai 00:30 WIB, saat mayoritas
@@ -113,9 +113,6 @@ app.post('/api/quote', async (req, res) => {
       }
       if (!wallet) {
         return res.status(400).json({ error: 'wallet wajib diisi untuk pembayaran INDC' });
-      }
-      if (db.sudahPakaiIndcHariIni(wallet)) {
-        return res.status(429).json({ error: 'Jatah pembayaran INDC untuk wallet ini sudah terpakai hari ini. Coba lagi besok, atau pakai USDT.' });
       }
     }
 
@@ -190,10 +187,6 @@ app.post('/api/quote', async (req, res) => {
         expiry,
         process.env.PPOB_GATEWAY_ADDRESS
       );
-    }
-
-    if (metode === 'indc') {
-      db.catatPakaiIndcHariIni(wallet, orderId);
     }
 
     res.json({
