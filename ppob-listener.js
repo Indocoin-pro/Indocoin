@@ -115,6 +115,29 @@ async function handleOrder(order) {
   }
 }
 
+// ── Aturan refund cepat (keputusan Dev, 13 Des 2026) ─────────────────
+// Reputasi lebih penting daripada menunggu 24 jam:
+//  • Digiflazz MENOLAK order (respons error asli dari Digiflazz) → refund
+//    setelah DITOLAK_REFUND_MENIT menit.
+//  • Order masih Pending / tidak terkonfirmasi → refund setelah
+//    PENDING_REFUND_MENIT menit (setelah cek status terakhir ke Digiflazz).
+// Risiko diketahui: kalau Digiflazz ternyata sukses SETELAH refund, produk
+// terkirim dan member juga dapat refund (rugi dua kali, jarang terjadi).
+const DITOLAK_REFUND_MENIT = 10;
+const PENDING_REFUND_MENIT = 60;
+
+async function refundCepat(meta, alasan) {
+  try {
+    const txHash = await blockchain.reportFailed(meta.order_id);
+    db.updateOnchainStatus(meta.order_id, 'REFUNDED');
+    console.warn(`[ppob-listener] REFUND CEPAT order ${meta.order_id} (${meta.product_code}, ${meta.customer_no}): ${alasan}. Tx: ${txHash}`);
+    return true;
+  } catch (err) {
+    console.error(`[ppob-listener] Refund cepat GAGAL untuk order ${meta.order_id}: ${err.message}`);
+    return false;
+  }
+}
+
 /**
  * Cek ulang order yang masih menggantung (dipanggil berkala) — jaga-jaga
  * kalau ada order yang gagal diproses saat handleOrder() pertama kali
@@ -224,6 +247,15 @@ async function retryPendingOrders() {
       continue;
     }
 
+    // Ditolak jelas oleh Digiflazz (ada respons error asli berbentuk JSON)
+    // dan sudah lewat DITOLAK_REFUND_MENIT menit → refund sekarang.
+    const ditolakDigiflazz = meta.digiflazz_status === 'GAGAL_KIRIM'
+      && String(meta.last_error || '').trim().startsWith('{');
+    if (ditolakDigiflazz && umurMenit >= DITOLAK_REFUND_MENIT) {
+      await refundCepat(meta, 'ditolak Digiflazz: ' + String(meta.last_error).slice(0, 150));
+      continue;
+    }
+
     try {
       db.incrementRetry(meta.order_id);
       const isPascabayar = !!db.getInquiry(meta.order_id);
@@ -234,8 +266,8 @@ async function retryPendingOrders() {
         : meta.order_id;
       const result = await digiflazz.checkStatus(meta.product_code, meta.customer_no, refId, isPascabayar);
       await settle.processDigiflazzResult(meta.order_id, result);
-      if (result.status === 'Pending' && umurMenit >= 30) {
-        console.warn(`[ppob-listener] ⚠️ PERLU CEK MANUAL: order ${meta.order_id} (${meta.product_code}, ${meta.customer_no}) masih PENDING ${Math.round(umurMenit)} menit di Digiflazz. Cek dashboard Digiflazz sebelum refund manual.`);
+      if (result.status === 'Pending' && umurMenit >= PENDING_REFUND_MENIT) {
+        await refundCepat(meta, `masih Pending ${Math.round(umurMenit)} menit di Digiflazz`);
       }
     } catch (err) {
       const detailAsli = err.response?.data
@@ -243,6 +275,9 @@ async function retryPendingOrders() {
         : err.message;
       console.error(`[ppob-listener] Error retry order ${meta.order_id}:`, detailAsli);
       db.markGagalKirim(meta.order_id, detailAsli);
+      if (umurMenit >= PENDING_REFUND_MENIT) {
+        await refundCepat(meta, `status tidak bisa dipastikan setelah ${Math.round(umurMenit)} menit`);
+      }
     }
   }
 }
