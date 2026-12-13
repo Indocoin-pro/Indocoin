@@ -862,37 +862,43 @@ async function segarkanKatalogDiamDiam(){
 
 /** Ambil angka asli dashboard pool dari server, ganti angka contoh */
 async function fetchPoolStats(){
+  // Kartu transparansi dibaca LANGSUNG dari kontrak PPOBGatewayV2 lewat koneksi
+  // baca-saja, jadi tampil untuk siapa pun walau wallet belum connect.
   try{
-    const res = await fetch(API_BASE + '/api/pool-stats');
-    const data = await res.json();
+    const prov = new ethers.JsonRpcProvider('https://bsc.publicnode.com');
+    const g = new ethers.Contract(PPOB_V2_ADDR, GATEWAY_ABI, prov);
+    const s = await g.getStatus();
+    const dI = await desimalIndc(prov);
+    const usd = (wei) => parseFloat(ethers.formatUnits(wei, 18));
 
-    document.getElementById('stat-likuid-tersedia').textContent = '$' + data.danaLikuid.tersedia.toLocaleString('id-ID', {maximumFractionDigits:2});
-    document.getElementById('stat-likuid-terpakai').textContent = '$' + data.danaLikuid.sudahTerpakai.toLocaleString('id-ID', {maximumFractionDigits:2});
-    document.getElementById('stat-buyback-menunggu').textContent = '$' + data.danaBuyback.menunggu.toLocaleString('id-ID', {maximumFractionDigits:2});
-    document.getElementById('stat-buyback-terpakai').textContent = data.danaBuyback.sudahTerpakai.toLocaleString('id-ID', {maximumFractionDigits:2}) + ' INDC';
+    const likuidTersedia = usd(s.cadanganFree);      // Cadangan USDT yang siap dipakai
+    const likuidTerpakai = usd(s.cadanganReserved);  // Cadangan yang sedang terikat order berjalan
+    const buybackMenunggu = usd((s.marginPending * s.buybackBps) / 10000n); // jatah buyback yang belum dieksekusi
+    const buybackIndc = parseFloat(ethers.formatUnits(s.totalBuybackIndc, dI)); // total INDC hasil buyback
 
-    // Tampilan Rupiah di bawah tiap angka — pakai koneksi baca-saja,
-    // supaya tetap jalan walau wallet belum connect (halaman baru dibuka).
+    const fmt = (x) => '$' + x.toLocaleString('id-ID', {maximumFractionDigits:2});
+    document.getElementById('stat-likuid-tersedia').textContent = fmt(likuidTersedia);
+    document.getElementById('stat-likuid-terpakai').textContent = fmt(likuidTerpakai);
+    document.getElementById('stat-buyback-menunggu').textContent = fmt(buybackMenunggu);
+    document.getElementById('stat-buyback-terpakai').textContent = buybackIndc.toLocaleString('id-ID', {maximumFractionDigits:2}) + ' INDC';
+
+    // Tampilan Rupiah di bawah tiap angka
     try{
       const kurs = await ambilKursUsdtIdr();
-      const rp = (usd) => 'Rp ' + Math.round(usd * kurs).toLocaleString('id-ID');
-      document.getElementById('stat-likuid-tersedia-rp').textContent = '≈ ' + rp(data.danaLikuid.tersedia);
-      document.getElementById('stat-likuid-terpakai-rp').textContent = '≈ ' + rp(data.danaLikuid.sudahTerpakai);
-      document.getElementById('stat-buyback-menunggu-rp').textContent = '≈ ' + rp(data.danaBuyback.menunggu);
-
-      const readProvider = new ethers.JsonRpcProvider('https://bsc.publicnode.com');
-      const marketContract = new ethers.Contract(
-        '0xAA488c83Dbf3bDd93543559150a0180AB56BB42E',
-        ['function currentPrice() view returns (uint256)'],
-        readProvider
-      );
-      const hargaIndcUsd = parseFloat(ethers.formatUnits(await marketContract.currentPrice(), 18));
-      document.getElementById('stat-buyback-terpakai-rp').textContent = '≈ ' + rp(data.danaBuyback.sudahTerpakai * hargaIndcUsd);
+      const rp = (u) => 'Rp ' + Math.round(u * kurs).toLocaleString('id-ID');
+      document.getElementById('stat-likuid-tersedia-rp').textContent = '≈ ' + rp(likuidTersedia);
+      document.getElementById('stat-likuid-terpakai-rp').textContent = '≈ ' + rp(likuidTerpakai);
+      document.getElementById('stat-buyback-menunggu-rp').textContent = '≈ ' + rp(buybackMenunggu);
+      // Harga INDC: dari pool PancakeSwap, sama dengan sumber harga di backend
+      const router = new ethers.Contract(PANCAKE_ROUTER_ADDR, ROUTER_ABI, prov);
+      const out = await router.getAmountsOut(10n ** BigInt(dI), [INDC_ADDR, USDT_ADDR]);
+      const hargaIndcUsd = usd(out[1]);
+      document.getElementById('stat-buyback-terpakai-rp').textContent = '≈ ' + rp(buybackIndc * hargaIndcUsd);
     }catch(errRp){
-      console.warn('Gagal hitung tampilan Rupiah pool stats:', errRp);
+      console.warn('Gagal hitung tampilan Rupiah kartu transparansi:', errRp);
     }
   }catch(err){
-    console.error('Gagal ambil /api/pool-stats:', err);
+    console.error('Gagal baca kartu transparansi dari kontrak:', err);
     ['stat-likuid-tersedia','stat-likuid-terpakai','stat-buyback-menunggu','stat-buyback-terpakai'].forEach(id=>{
       document.getElementById(id).textContent = '—';
     });
@@ -1189,7 +1195,7 @@ document.getElementById('ticker').innerHTML = tickerHtml + tickerHtml;
 
 loadCatalog();
 history.replaceState({...state}, '', '#kategori');
-fetchPoolStats();
+setTimeout(fetchPoolStats, 0); // tunggu konstanta kontrak di bawah selesai dibaca
 
 // ===== WALLET CONNECT ASLI =====
 // Mengikuti pola yang sama persis dengan halaman lain (wallet-auto-connect.js
