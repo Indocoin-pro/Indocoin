@@ -519,6 +519,24 @@ function mRenderAkun() {
   const r = M.rasioHak; g('mRasio').textContent = r === 1000000000n ? '1 : 1' : fmt(r, 9, 4) + ' : 1';
 }
 
+const VPS_API = 'https://bot-feed.indocoin.id';
+async function vpsAmbil(path, ms) {   // ambil data dari VPS; gagal/lambat -> lempar error (halaman lalu membaca langsung dari blockchain)
+  const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), ms || 4000);
+  try { const r = await fetch(VPS_API + path, { signal: ac.signal, cache: 'no-store' }); if (!r.ok) throw new Error('vps ' + r.status); const d = await r.json(); if (!d || !d.ok) throw new Error('vps kosong'); return d; }
+  finally { clearTimeout(tm); }
+}
+function terapkanPublikVps(d) {
+  if (Math.floor(Date.now() / 1000) - d.t > 300) throw new Error('data VPS basi');
+  Object.keys(d.tot).forEach((j) => { M.tot[j] = Number(d.tot[j]); });
+  Object.keys(d.aktif).forEach((j) => { M.aktif[j] = Number(j) === 2 ? true : !!d.aktif[j]; });
+  Object.keys(d.p).forEach((k) => { M.p[k] = BigInt(d.p[k]); });
+  Object.keys(d.tukar).forEach((j) => { const x = d.tukar[j]; M.t[j] = { slot: BigInt(x.slot), max: BigInt(x.max), jeda: BigInt(x.jeda), tetap: BigInt(x.tetap), min: BigInt(x.min) }; });
+  if (d.pair) M.pair = { rU: BigInt(d.pair.rU), ts: BigInt(d.pair.ts) };
+  if (d.hr !== undefined) M.hr = BigInt(d.hr);
+  if (d.lpBps !== undefined) M.lpBps = BigInt(d.lpBps);
+  if (d.lpKunci !== undefined) M.lpKunci = BigInt(d.lpKunci);
+  if (d.rasioHak !== undefined) M.rasioHak = BigInt(d.rasioHak);
+}
 async function muatPublikLengkap() {   // ulangi pembacaan data publik bila ada yang gagal (RPC publik kadang menolak sebagian panggilan)
   for (let i = 0; i < 4; i++) {
     await mMuatPublik();
@@ -538,6 +556,7 @@ async function mMuatPublik() {
     M.pair = { rU: 500n * TEN(18), ts: 100n * TEN(18) };
     return;
   }
+  try { terapkanPublikVps(await vpsAmbil('/api/jalur-publik')); return; } catch (e) {}   // utamakan data dari VPS
   const a = [];
   IKUT_JALUR.forEach((j) => a.push(ri.totalIkut(j).then((v) => { M.tot[j] = Number(v); }).catch(() => {})));
   for (let j = 1; j <= 11; j++) a.push(rc.aktif(j).then((v) => { M.aktif[j] = j === 2 ? true : v; }).catch(() => {}));
@@ -608,19 +627,32 @@ async function mMuatAkun() {
   try { const c = JSON.parse(localStorage.getItem(ckey) || 'null'); if (c) { M.hak = BigInt(c.hak); M.klaim = BigInt(c.klaim); M.old = BigInt(c.old); M.akunOk = true; mRenderAkun(); } } catch (e) {}
   // Dua angka terpenting dibaca lebih dulu dan langsung ditampilkan, tanpa menunggu bagian lain.
   const old = new ethers.Contract(OLD_ADDR, ABI_ERC20, provRead), lpc = new ethers.Contract(PAIR_ADDR, ABI_ERC20, provRead);
-  const cepat = bacaCepat().then((r) => {
+  const simpanCache = () => { try { localStorage.setItem(ckey, JSON.stringify({ hak: M.hak.toString(), klaim: M.klaim.toString(), old: M.old.toString() })); } catch (e) {} };
+  const vpsP = vpsAmbil('/api/jalur-akun?address=' + me + (window._segarAkun ? '&fresh=1' : '')).then((d) => {   // angka akun dari VPS
+    M.hak = BigInt(d.hak); M.klaim = BigInt(d.klaim); M.old = BigInt(d.old); M.lp = BigInt(d.lp); M.akunOk = true;
+    TUKAR.forEach((j) => { if (d.antri[j] !== undefined) M.antri[j] = BigInt(d.antri[j]); });
+    IKUT_JALUR.forEach((j) => { if (d.ikut[j] !== undefined) M.ikut[j] = d.ikut[j]; if (d.urut[j] !== undefined) M.urut[j] = d.urut[j]; });
+    mRenderAkun(); simpanCache();
+  });
+  const cepat = vpsP.catch(() => bacaCepat().then((r) => {
     M.hak = BigInt(r[0].toString()); M.klaim = BigInt(r[1].toString()); M.old = BigInt(r[2].toString()); M.akunOk = true;
     mRenderAkun();
-    try { localStorage.setItem(ckey, JSON.stringify({ hak: M.hak.toString(), klaim: M.klaim.toString(), old: M.old.toString() })); } catch (e) {}
-  });
+    simpanCache();
+  }));
   // Bagian lain dibaca bersamaan (tidak berurutan).
-  const ikutP = Promise.all(IKUT_JALUR.map(async (j) => { try { const [a, b2] = await Promise.all([ri.ikut(j, me), ri.urutan(j, me)]); M.ikut[j] = a; M.urut[j] = Number(b2); } catch (e) {} }));
+  const ikutP = vpsP.then(() => null, () => Promise.all(IKUT_JALUR.map(async (j) => { try { const [a, b2] = await Promise.all([ri.ikut(j, me), ri.urutan(j, me)]); M.ikut[j] = a; M.urut[j] = Number(b2); } catch (e) {} })));
   const riwP = mRiwayatIkut().catch(() => {});
   await cepat.catch(() => {});
-  const r = await Promise.all([rc.hak(me), rc.klaimable(me), old.balanceOf(me), lpc.balanceOf(me), rc.jumlahPosLP(), ...TUKAR.map((j) => rc.antri(j, me)), ikutP, riwP]);
-  M.hak = BigInt(r[0].toString()); M.klaim = BigInt(r[1].toString()); M.old = BigInt(r[2].toString()); M.lp = BigInt(r[3].toString()); M.akunOk = true;
-  TUKAR.forEach((j, i) => { M.antri[j] = BigInt(r[5 + i].toString()); });
-  const n = Number(r[4]); const dari = Math.max(0, n - 100); const ids = []; for (let i = dari; i < n; i++) ids.push(i);
+  const vpsOk = await vpsP.then(() => true, () => false);
+  let nPos;
+  if (vpsOk) { const r2 = await Promise.all([rc.jumlahPosLP(), ikutP, riwP]); nPos = r2[0]; }   // angka sudah dari VPS; tinggal posisi LP & riwayat
+  else {
+    const r = await Promise.all([rc.hak(me), rc.klaimable(me), old.balanceOf(me), lpc.balanceOf(me), rc.jumlahPosLP(), ...TUKAR.map((j) => rc.antri(j, me)), ikutP, riwP]);
+    M.hak = BigInt(r[0].toString()); M.klaim = BigInt(r[1].toString()); M.old = BigInt(r[2].toString()); M.lp = BigInt(r[3].toString()); M.akunOk = true;
+    TUKAR.forEach((j, i) => { M.antri[j] = BigInt(r[5 + i].toString()); });
+    nPos = r[4];
+  }
+  const n = Number(nPos); const dari = Math.max(0, n - 100); const ids = []; for (let i = dari; i < n; i++) ids.push(i);
   const ps = await Promise.all(ids.map((i) => rc.posLP(i).then(async (p) => ({ id: i, p, pend: p.pemilik.toLowerCase() === me.toLowerCase() && !p.ditarik ? await rc.pendingLP(i) : 0 })).catch(() => null)));
   M.pos = ps.filter((x) => x && x.p.pemilik.toLowerCase() === me.toLowerCase()).map((x) => ({ id: x.id, lp: BigInt(x.p.lp.toString()), mulai: BigInt(x.p.mulai.toString()), kunci: BigInt(x.p.kunci.toString()), bonusTotal: BigInt(x.p.bonusTotal.toString()), bonusDibayar: BigInt(x.p.bonusDibayar.toString()), ditarik: x.p.ditarik, pending: BigInt(x.pend.toString()) }));
 }
@@ -630,7 +662,7 @@ async function mMuat() { await mMuatPublik(); try { await mMuatAkun(); } catch (
 async function mKirim(fn, ok) {
   if (DEMO) { toast('Mode contoh, tidak mengirim'); return; }
   if (!signer) { toast('Hubungkan wallet dulu'); return; }
-  try { toast('Konfirmasi di wallet...'); const tx = await fn(); toast('Diproses...', 20000); await tx.wait(); toast(ok || 'Berhasil'); await mMuat(); }
+  try { toast('Konfirmasi di wallet...'); const tx = await fn(); toast('Diproses...', 20000); await tx.wait(); toast(ok || 'Berhasil'); window._segarAkun = true; await new Promise((r) => setTimeout(r, 1500)); await mMuat(); window._segarAkun = false; }
   catch (e) { toast('Gagal: ' + pesan(e), 6000); }
 }
 async function mIzin(tokenAddr, butuh) {
