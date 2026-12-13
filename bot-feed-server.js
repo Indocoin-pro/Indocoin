@@ -544,6 +544,9 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // Route: /api/jalur-publik & /api/jalur-akun (data Jalur Pembuka, dibaca VPS)
+  try { if (require('./jalur-feed').handle(req, res)) return; } catch (e) { console.log('[jalur-feed] error:', e.message); }
+
   // Route: /api/member-stats
   if (req.method === 'GET' && req.url.startsWith('/api/member-stats')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
