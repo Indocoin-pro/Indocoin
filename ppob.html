@@ -160,7 +160,13 @@ body{background:#ffffff;color:#0f2942;font-family:'Manrope',sans-serif;min-heigh
 #buyOverlay,#pascaOverlay,#devOverlay{align-items:flex-end;padding:0;}
 
 /* popup tengah: Bayar Rupiah dan hasil jual INDC */
-#rpOverlay,#jualOkOverlay{align-items:center;}
+#rpOverlay,#jualOkOverlay,#mtOverlay{align-items:center;}
+#mtOverlay .modal-card{border-radius:16px !important;max-width:272px;width:100%;border:0.5px solid #e5e7eb;overflow:hidden;animation:popIn 0.3s cubic-bezier(0.34,1.56,0.64,1);}
+#mtOverlay .modal-topbar{border-radius:0;}
+#mtOverlay .success-body{padding:20px 20px 18px;}
+#mtOverlay .success-title{font-size:15px;margin-bottom:6px;}
+#mtOverlay .success-desc{font-size:11.5px;margin-bottom:14px;line-height:1.55;}
+#mtOverlay .modal-ok{padding:11px;font-size:11px;}
 #rpOverlay .modal-card,#jualOkOverlay .modal-card{border-radius:16px !important;max-width:320px;width:100%;border:0.5px solid #e5e7eb;overflow:hidden;animation:popIn 0.3s cubic-bezier(0.34,1.56,0.64,1);}
 #rpOverlay .modal-card{max-width:272px;}
 #rpOverlay .modal-topbar,#jualOkOverlay .modal-topbar{border-radius:0;}
@@ -326,12 +332,12 @@ body{background:#ffffff;color:#0f2942;font-family:'Manrope',sans-serif;min-heigh
     <div class="pool-card-big" onclick="openModal()">
       <div class="pool-header">TRANSPARANSI POOL GLOBAL <span class="infodot">i</span></div>
       <div class="pool-groups">
-        <div class="pool-group-label">DANA LIKUID</div>
         <div class="pool-group-label">DANA BUYBACK</div>
-        <div class="pool-box"><div class="pool-box-value gold" id="stat-likuid-tersedia">...</div><div class="pool-box-rp" id="stat-likuid-tersedia-rp"></div><div class="pool-box-label">Tersedia</div></div>
-        <div class="pool-box"><div class="pool-box-value gold" id="stat-likuid-terpakai">...</div><div class="pool-box-rp" id="stat-likuid-terpakai-rp"></div><div class="pool-box-label">Terpakai</div></div>
+        <div class="pool-group-label">TRANSAKSI</div>
         <div class="pool-box"><div class="pool-box-value gold" id="stat-buyback-menunggu">...</div><div class="pool-box-rp" id="stat-buyback-menunggu-rp"></div><div class="pool-box-label">Menunggu</div></div>
-        <div class="pool-box"><div class="pool-box-value green" id="stat-buyback-terpakai">...</div><div class="pool-box-rp" id="stat-buyback-terpakai-rp"></div><div class="pool-box-label">Terpakai</div></div>
+        <div class="pool-box"><div class="pool-box-value green" id="stat-buyback-terpakai">...</div><div class="pool-box-rp" id="stat-buyback-terpakai-rp"></div><div class="pool-box-label">Terserap</div></div>
+        <div class="pool-box"><div class="pool-box-value gold" id="stat-tx-jumlah">...</div><div class="pool-box-rp" id="stat-tx-jumlah-rp"></div><div class="pool-box-label">Produk Terjual</div></div>
+        <div class="pool-box"><div class="pool-box-value green" id="stat-tx-total">...</div><div class="pool-box-rp" id="stat-tx-total-rp"></div><div class="pool-box-label">Total Belanja</div></div>
       </div>
     </div>
   </div>
@@ -492,6 +498,24 @@ body{background:#ffffff;color:#0f2942;font-family:'Manrope',sans-serif;min-heigh
       <div class="success-title" id="indcNoticeTitle">INDC Sementara Nonaktif</div>
       <div class="success-desc" id="indcNoticeDesc">Pembayaran pakai INDC sementara ditutup sampai Dana Likuid terkumpul lebih banyak dari aktivitas transaksi. Sementara ini bisa pakai USDT dulu ya!</div>
       <button class="modal-ok" onclick="document.getElementById('indcNoticeOverlay').classList.remove('show')">MENGERTI</button>
+    </div>
+  </div>
+</div>
+
+<!-- POPUP: PEMBAYARAN MAINTENANCE -->
+<div class="modal-overlay" id="mtOverlay">
+  <div class="modal-card">
+    <div class="modal-topbar"></div>
+    <div class="success-body">
+      <div class="rp-ico"><svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">
+        <circle class="rp-ring" cx="32" cy="32" r="22" fill="none" stroke="#3b82f6" stroke-width="2"/>
+        <circle class="rp-ring r2" cx="32" cy="32" r="22" fill="none" stroke="#3b82f6" stroke-width="2"/>
+        <g class="rp-coin"><circle cx="32" cy="32" r="19" fill="#0f2942"/><circle cx="32" cy="32" r="15.5" fill="none" stroke="#3b82f6" stroke-width="1.4"/>
+        <path d="M32 22v10l6 4" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g>
+      </svg></div>
+      <div class="success-title">Pembayaran Sedang Maintenance</div>
+      <div class="success-desc">Layanan pembayaran sedang kami siapkan ulang dan akan segera aktif kembali. Coba lagi beberapa saat lagi ya.</div>
+      <button class="modal-ok" onclick="tutupPopupMaintenance()">MENGERTI</button>
     </div>
   </div>
 </div>
@@ -861,9 +885,50 @@ async function segarkanKatalogDiamDiam(){
 }
 
 /** Ambil angka asli dashboard pool dari server, ganti angka contoh */
+// Awal blok pemindaian riwayat transaksi. Kontrak V2 dideploy dalam keadaan dijeda,
+// jadi belum ada order sebelum titik ini. Ganti ke blok deploy kalau mau lebih tepat.
+const PPOB_V2_BLOK_AWAL = 138500000;
+const POOL_TX = { terakhir: null, dibuat: new Map(), sukses: new Set(), refund: new Set() };
+
+async function muatRiwayatTransaksi(prov){
+  const iface = new ethers.Interface([
+    'event OrderCreated(bytes32 indexed orderId, address indexed user, bytes32 indexed productCode, uint8 method, uint256 amountPaid, uint256 modalUsdt, uint256 profitUsdt)',
+    'event OrderSucceeded(bytes32 indexed orderId)',
+    'event OrderRefunded(bytes32 indexed orderId, bool byTimeout)'
+  ]);
+  const topik = [[iface.getEvent('OrderCreated').topicHash, iface.getEvent('OrderSucceeded').topicHash, iface.getEvent('OrderRefunded').topicHash]];
+  const kepala = await prov.getBlockNumber();
+  let dari = POOL_TX.terakhir === null ? PPOB_V2_BLOK_AWAL : POOL_TX.terakhir + 1;
+  const CHUNK = 200000;
+  while(dari <= kepala){
+    const sampai = Math.min(dari + CHUNK - 1, kepala);
+    const logs = await prov.getLogs({ address: PPOB_V2_ADDR, topics: topik, fromBlock: dari, toBlock: sampai });
+    for(const lg of logs){
+      const ev = iface.parseLog(lg);
+      if(!ev) continue;
+      const id = ev.args.orderId;
+      if(ev.name === 'OrderCreated') POOL_TX.dibuat.set(id, ev.args.modalUsdt + ev.args.profitUsdt);
+      else if(ev.name === 'OrderSucceeded') POOL_TX.sukses.add(id);
+      else if(ev.name === 'OrderRefunded') POOL_TX.refund.add(id);
+    }
+    POOL_TX.terakhir = sampai;
+    dari = sampai + 1;
+  }
+  let jumlah = 0, total = 0n;
+  for(const id of POOL_TX.sukses){
+    if(POOL_TX.refund.has(id)) continue;
+    jumlah++;
+    total += (POOL_TX.dibuat.get(id) || 0n);
+  }
+  return { jumlah, totalUsd: parseFloat(ethers.formatUnits(total, 18)) };
+}
+
 async function fetchPoolStats(){
   // Kartu transparansi dibaca LANGSUNG dari kontrak PPOBGatewayV2 lewat koneksi
   // baca-saja, jadi tampil untuk siapa pun walau wallet belum connect.
+  // Dimuat ulang tiap 15 detik supaya angkanya riltime.
+  const $ = (id) => document.getElementById(id);
+  const ID = ['stat-buyback-menunggu','stat-buyback-terpakai','stat-tx-jumlah','stat-tx-total'];
   try{
     const prov = new ethers.JsonRpcProvider('https://bsc.publicnode.com');
     const g = new ethers.Contract(PPOB_V2_ADDR, GATEWAY_ABI, prov);
@@ -871,39 +936,39 @@ async function fetchPoolStats(){
     const dI = await desimalIndc(prov);
     const usd = (wei) => parseFloat(ethers.formatUnits(wei, 18));
 
-    const likuidTersedia = usd(s.cadanganFree);      // Cadangan USDT yang siap dipakai
-    const likuidTerpakai = usd(s.cadanganReserved);  // Cadangan yang sedang terikat order berjalan
-    const buybackMenunggu = usd((s.marginPending * s.buybackBps) / 10000n); // jatah buyback yang belum dieksekusi
-    const buybackIndc = parseFloat(ethers.formatUnits(s.totalBuybackIndc, dI)); // total INDC hasil buyback
-
+    const buybackMenunggu = usd((s.marginPending * s.buybackBps) / 10000n);
+    const buybackIndc = parseFloat(ethers.formatUnits(s.totalBuybackIndc, dI));
     const fmt = (x) => '$' + x.toLocaleString('id-ID', {maximumFractionDigits:2});
-    document.getElementById('stat-likuid-tersedia').textContent = fmt(likuidTersedia);
-    document.getElementById('stat-likuid-terpakai').textContent = fmt(likuidTerpakai);
-    document.getElementById('stat-buyback-menunggu').textContent = fmt(buybackMenunggu);
-    document.getElementById('stat-buyback-terpakai').textContent = buybackIndc.toLocaleString('id-ID', {maximumFractionDigits:2}) + ' INDC';
+    $('stat-buyback-menunggu').textContent = fmt(buybackMenunggu);
+    $('stat-buyback-terpakai').textContent = buybackIndc.toLocaleString('id-ID', {maximumFractionDigits:2}) + ' INDC';
 
-    // Tampilan Rupiah di bawah tiap angka
+    let tx = null;
+    try{
+      tx = await muatRiwayatTransaksi(prov);
+      $('stat-tx-jumlah').textContent = tx.jumlah.toLocaleString('id-ID');
+      $('stat-tx-total').textContent = fmt(tx.totalUsd);
+    }catch(errTx){
+      console.warn('Gagal baca riwayat transaksi:', errTx);
+      if($('stat-tx-jumlah').textContent === '...'){ $('stat-tx-jumlah').textContent = '—'; $('stat-tx-total').textContent = '—'; }
+    }
+
     try{
       const kurs = await ambilKursUsdtIdr();
       const rp = (u) => 'Rp ' + Math.round(u * kurs).toLocaleString('id-ID');
-      document.getElementById('stat-likuid-tersedia-rp').textContent = '≈ ' + rp(likuidTersedia);
-      document.getElementById('stat-likuid-terpakai-rp').textContent = '≈ ' + rp(likuidTerpakai);
-      document.getElementById('stat-buyback-menunggu-rp').textContent = '≈ ' + rp(buybackMenunggu);
-      // Harga INDC: dari pool PancakeSwap, sama dengan sumber harga di backend
+      $('stat-buyback-menunggu-rp').textContent = '≈ ' + rp(buybackMenunggu);
+      if(tx) $('stat-tx-total-rp').textContent = '≈ ' + rp(tx.totalUsd);
       const router = new ethers.Contract(PANCAKE_ROUTER_ADDR, ROUTER_ABI, prov);
       const out = await router.getAmountsOut(10n ** BigInt(dI), [INDC_ADDR, USDT_ADDR]);
-      const hargaIndcUsd = usd(out[1]);
-      document.getElementById('stat-buyback-terpakai-rp').textContent = '≈ ' + rp(buybackIndc * hargaIndcUsd);
+      $('stat-buyback-terpakai-rp').textContent = '≈ ' + rp(buybackIndc * usd(out[1]));
     }catch(errRp){
       console.warn('Gagal hitung tampilan Rupiah kartu transparansi:', errRp);
     }
   }catch(err){
     console.error('Gagal baca kartu transparansi dari kontrak:', err);
-    ['stat-likuid-tersedia','stat-likuid-terpakai','stat-buyback-menunggu','stat-buyback-terpakai'].forEach(id=>{
-      document.getElementById(id).textContent = '—';
-    });
+    ID.forEach(id => { if($(id).textContent === '...') $(id).textContent = '—'; });
   }
 }
+setInterval(() => { if(!document.hidden) fetchPoolStats(); }, 15000);
 
 function getKategoriUntukTab(tab){
   const hasil = {};
@@ -1148,6 +1213,10 @@ window.addEventListener('popstate', (e) => {
   // Kalau ada modal yang lagi kebuka, tombol back cukup NUTUP modal itu
   // saja — jangan ikut ganti tampilan halaman navigasi di baliknya.
   // Popup "Rupiah segera hadir" ditumpuk di atas modal bayar: back cukup menutup popup itu.
+  if(document.getElementById('mtOverlay').classList.contains('show')){
+    document.getElementById('mtOverlay').classList.remove('show');
+    return;
+  }
   if(document.getElementById('rpOverlay').classList.contains('show')){
     document.getElementById('rpOverlay').classList.remove('show');
     return;
@@ -1584,6 +1653,13 @@ async function muatSaldoPay(p){
   }
 }
 
+const BATAS_CADANGAN_MIN = 20n * 10n ** 18n; // saldo Cadangan nyata minimal $20 untuk melayani bayar INDC
+async function cadanganCukup(gateway, butuhWei){
+  const s = await gateway.getStatus();
+  const bebas = BigInt(s.cadanganFree);
+  return bebas >= BATAS_CADANGAN_MIN && bebas >= BigInt(butuhWei);
+}
+function errMaintenance(){ const e = new Error('maintenance'); e.maint = true; return e; }
 function pesanJeda(){
   return isDevWallet
     ? 'Kontrak masih dijeda. Buka lewat tombol Dev → Buka / Jeda Kontrak.'
@@ -1684,6 +1760,10 @@ async function aksiPay(p){
       throw new Error(pesanJeda());
     }
 
+    if(st.metode === 'indc' && !(await cadanganCukup(gateway, 0n))){
+      throw errMaintenance();
+    }
+
     // ---- TAHAP 1: izin token (sekali saja) ----
     if(m.izin && !st.izinOk){
       setS(`Izinkan ${m.nama} di wallet (sekali saja, pembelian berikutnya tidak perlu lagi)...`, '');
@@ -1708,6 +1788,9 @@ async function aksiPay(p){
     }
     if(String(quote.token).toLowerCase() !== m.token.toLowerCase()){
       throw new Error('Token pada harga tidak cocok. Muat ulang halaman.');
+    }
+    if(st.metode === 'indc' && !(await cadanganCukup(gateway, quote.modalUsdt))){
+      throw errMaintenance();
     }
     const amountIn = BigInt(quote.amountIn);
     const gasWei = await kebutuhanGasWei(signer);
@@ -1779,7 +1862,8 @@ async function aksiPay(p){
     fetchPoolStats();
   }catch(err){
     console.error('Gagal proses pembayaran:', err);
-    setS(diagErr(err), 'err');
+    if(err && err.maint){ setS('', ''); bukaPopupMaintenance(); }
+    else setS(diagErr(err), 'err');
   }finally{
     st.sibuk = false;
     btn.disabled = false;
@@ -1812,6 +1896,13 @@ function tutupModalBeli(){
   hentikanSemuaTimer();
   history.back(); // popstate handler di bawah yang beneran nutup modalnya
 }
+
+// ----- popup "Pembayaran maintenance" (cadangan INDC kurang dari batas) -----
+function bukaPopupMaintenance(){
+  document.getElementById('mtOverlay').classList.add('show');
+  history.pushState({...state}, '', '#maintenance');
+}
+function tutupPopupMaintenance(){ history.back(); }
 
 // ----- popup "Bayar Rupiah segera hadir" -----
 function bukaPopupRupiah(){
