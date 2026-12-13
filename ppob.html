@@ -899,10 +899,18 @@ async function muatRiwayatTransaksi(prov){
   const topik = [[iface.getEvent('OrderCreated').topicHash, iface.getEvent('OrderSucceeded').topicHash, iface.getEvent('OrderRefunded').topicHash]];
   const kepala = await prov.getBlockNumber();
   let dari = POOL_TX.terakhir === null ? PPOB_V2_BLOK_AWAL : POOL_TX.terakhir + 1;
-  const CHUNK = 200000;
+  // Server RPC publik membatasi rentang blok per permintaan: mulai dari 50.000 blok,
+  // kalau ditolak dipersempit otomatis sampai 2.000.
+  let chunk = POOL_TX.chunk || 50000;
   while(dari <= kepala){
-    const sampai = Math.min(dari + CHUNK - 1, kepala);
-    const logs = await prov.getLogs({ address: PPOB_V2_ADDR, topics: topik, fromBlock: dari, toBlock: sampai });
+    const sampai = Math.min(dari + chunk - 1, kepala);
+    let logs;
+    try{
+      logs = await prov.getLogs({ address: PPOB_V2_ADDR, topics: topik, fromBlock: dari, toBlock: sampai });
+    }catch(errLog){
+      if(chunk > 2000){ chunk = Math.max(2000, Math.floor(chunk / 2)); POOL_TX.chunk = chunk; continue; }
+      throw errLog;
+    }
     for(const lg of logs){
       const ev = iface.parseLog(lg);
       if(!ev) continue;
