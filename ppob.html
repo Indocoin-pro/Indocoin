@@ -909,7 +909,40 @@ async function segarkanKatalogDiamDiam(){
 // Awal blok pemindaian riwayat transaksi. Kontrak V2 dideploy dalam keadaan dijeda,
 // jadi belum ada order sebelum titik ini. Ganti ke blok deploy kalau mau lebih tepat.
 const PPOB_V2_BLOK_AWAL = 138500000;
-const POOL_TX = { terakhir: null, dibuat: new Map(), sukses: new Set(), refund: new Set() };
+const POOL_TX = { terakhir: null, dibuat: new Map(), sukses: new Set(), refund: new Set(), chunk: null };
+const POOL_TX_KEY = 'ppobV2Tx1';
+
+// Simpan hasil pemindaian di perangkat: buka berikutnya langsung tampil dari simpanan,
+// lalu hanya blok baru yang dibaca.
+function poolTxMuatSimpanan(){
+  try{
+    const d = JSON.parse(localStorage.getItem(POOL_TX_KEY) || 'null');
+    if(!d || d.kontrak !== PPOB_V2_ADDR || d.awal !== PPOB_V2_BLOK_AWAL) return;
+    POOL_TX.terakhir = d.terakhir;
+    POOL_TX.chunk = d.chunk || null;
+    d.dibuat.forEach(([id, v]) => POOL_TX.dibuat.set(id, BigInt(v)));
+    d.sukses.forEach(id => POOL_TX.sukses.add(id));
+    d.refund.forEach(id => POOL_TX.refund.add(id));
+  }catch(e){ /* simpanan rusak: abaikan, baca ulang dari awal */ }
+}
+function poolTxSimpan(){
+  try{
+    localStorage.setItem(POOL_TX_KEY, JSON.stringify({
+      kontrak: PPOB_V2_ADDR, awal: PPOB_V2_BLOK_AWAL, terakhir: POOL_TX.terakhir, chunk: POOL_TX.chunk,
+      dibuat: Array.from(POOL_TX.dibuat, ([id, v]) => [id, v.toString()]),
+      sukses: Array.from(POOL_TX.sukses), refund: Array.from(POOL_TX.refund)
+    }));
+  }catch(e){ /* penyimpanan penuh/tidak tersedia: tidak masalah */ }
+}
+function poolTxHitung(){
+  let jumlah = 0, total = 0n;
+  for(const id of POOL_TX.sukses){
+    if(POOL_TX.refund.has(id)) continue;
+    jumlah++;
+    total += (POOL_TX.dibuat.get(id) || 0n);
+  }
+  return { jumlah, totalUsd: parseFloat(ethers.formatUnits(total, 18)) };
+}
 
 async function muatRiwayatTransaksi(prov){
   const iface = new ethers.Interface([
@@ -920,81 +953,103 @@ async function muatRiwayatTransaksi(prov){
   const topik = [[iface.getEvent('OrderCreated').topicHash, iface.getEvent('OrderSucceeded').topicHash, iface.getEvent('OrderRefunded').topicHash]];
   const kepala = await prov.getBlockNumber();
   let dari = POOL_TX.terakhir === null ? PPOB_V2_BLOK_AWAL : POOL_TX.terakhir + 1;
-  // Server RPC publik membatasi rentang blok per permintaan: mulai dari 50.000 blok,
-  // kalau ditolak dipersempit otomatis sampai 2.000.
   let chunk = POOL_TX.chunk || 50000;
+  const PARALEL = 6; // beberapa permintaan sekaligus supaya cepat
   while(dari <= kepala){
-    const sampai = Math.min(dari + chunk - 1, kepala);
-    let logs;
+    const rentang = [];
+    for(let a = dari; a <= kepala && rentang.length < PARALEL; a += chunk){
+      rentang.push([a, Math.min(a + chunk - 1, kepala)]);
+    }
+    let hasil;
     try{
-      logs = await prov.getLogs({ address: PPOB_V2_ADDR, topics: topik, fromBlock: dari, toBlock: sampai });
+      hasil = await Promise.all(rentang.map(([x, y]) => prov.getLogs({ address: PPOB_V2_ADDR, topics: topik, fromBlock: x, toBlock: y })));
     }catch(errLog){
       if(chunk > 2000){ chunk = Math.max(2000, Math.floor(chunk / 2)); POOL_TX.chunk = chunk; continue; }
       throw errLog;
     }
-    for(const lg of logs){
-      const ev = iface.parseLog(lg);
-      if(!ev) continue;
-      const id = ev.args.orderId;
-      if(ev.name === 'OrderCreated') POOL_TX.dibuat.set(id, ev.args.modalUsdt + ev.args.profitUsdt);
-      else if(ev.name === 'OrderSucceeded') POOL_TX.sukses.add(id);
-      else if(ev.name === 'OrderRefunded') POOL_TX.refund.add(id);
+    for(const logs of hasil){
+      for(const lg of logs){
+        const ev = iface.parseLog(lg);
+        if(!ev) continue;
+        const id = ev.args.orderId;
+        if(ev.name === 'OrderCreated') POOL_TX.dibuat.set(id, ev.args.modalUsdt + ev.args.profitUsdt);
+        else if(ev.name === 'OrderSucceeded') POOL_TX.sukses.add(id);
+        else if(ev.name === 'OrderRefunded') POOL_TX.refund.add(id);
+      }
     }
-    POOL_TX.terakhir = sampai;
-    dari = sampai + 1;
+    POOL_TX.terakhir = rentang[rentang.length - 1][1];
+    dari = POOL_TX.terakhir + 1;
   }
-  let jumlah = 0, total = 0n;
-  for(const id of POOL_TX.sukses){
-    if(POOL_TX.refund.has(id)) continue;
-    jumlah++;
-    total += (POOL_TX.dibuat.get(id) || 0n);
-  }
-  return { jumlah, totalUsd: parseFloat(ethers.formatUnits(total, 18)) };
+  POOL_TX.chunk = chunk;
+  poolTxSimpan();
+  return poolTxHitung();
 }
 
+let poolTxJalan = false;
+let poolTxAwal = true;
 async function fetchPoolStats(){
   // Kartu transparansi dibaca LANGSUNG dari kontrak PPOBGatewayV2 lewat koneksi
   // baca-saja, jadi tampil untuk siapa pun walau wallet belum connect.
   // Dimuat ulang tiap 15 detik supaya angkanya riltime.
   const $ = (id) => document.getElementById(id);
-  const ID = ['stat-buyback-menunggu','stat-buyback-terpakai','stat-tx-jumlah','stat-tx-total'];
+  const fmt = (x) => '$' + x.toLocaleString('id-ID', {maximumFractionDigits:2});
+  let kursCache = null;
+  const rpDari = (u) => kursCache ? ('≈ Rp ' + Math.round(u * kursCache).toLocaleString('id-ID')) : '';
+
+  // 1) Langsung tampilkan angka transaksi dari simpanan (kalau ada), tanpa menunggu jaringan
+  if(poolTxAwal){
+    poolTxAwal = false;
+    poolTxMuatSimpanan();
+    if(POOL_TX.terakhir !== null){
+      const t0 = poolTxHitung();
+      $('stat-tx-jumlah').textContent = t0.jumlah.toLocaleString('id-ID');
+      $('stat-tx-total').textContent = fmt(t0.totalUsd);
+    }
+  }
+
   try{
     const prov = new ethers.JsonRpcProvider('https://bsc.publicnode.com');
     const g = new ethers.Contract(PPOB_V2_ADDR, GATEWAY_ABI, prov);
-    const s = await g.getStatus();
-    const dI = await desimalIndc(prov);
+    // 2) Kartu Buyback + kurs diambil bersamaan (cepat)
+    const [s, dI, kurs] = await Promise.all([
+      g.getStatus(),
+      desimalIndc(prov),
+      ambilKursUsdtIdr().catch(() => null)
+    ]);
+    kursCache = kurs;
     const usd = (wei) => parseFloat(ethers.formatUnits(wei, 18));
-
     const buybackMenunggu = usd((s.marginPending * s.buybackBps) / 10000n);
     const buybackIndc = parseFloat(ethers.formatUnits(s.totalBuybackIndc, dI));
-    const fmt = (x) => '$' + x.toLocaleString('id-ID', {maximumFractionDigits:2});
     $('stat-buyback-menunggu').textContent = fmt(buybackMenunggu);
     $('stat-buyback-terpakai').textContent = buybackIndc.toLocaleString('id-ID', {maximumFractionDigits:2}) + ' INDC';
-
-    let tx = null;
-    try{
-      tx = await muatRiwayatTransaksi(prov);
-      $('stat-tx-jumlah').textContent = tx.jumlah.toLocaleString('id-ID');
-      $('stat-tx-total').textContent = fmt(tx.totalUsd);
-    }catch(errTx){
-      console.warn('Gagal baca riwayat transaksi:', errTx);
-      if($('stat-tx-jumlah').textContent === '...'){ $('stat-tx-jumlah').textContent = '—'; $('stat-tx-total').textContent = '—'; }
+    $('stat-buyback-menunggu-rp').textContent = rpDari(buybackMenunggu);
+    if(buybackIndc > 0){
+      try{
+        const router = new ethers.Contract(PANCAKE_ROUTER_ADDR, ROUTER_ABI, prov);
+        const out = await router.getAmountsOut(10n ** BigInt(dI), [INDC_ADDR, USDT_ADDR]);
+        $('stat-buyback-terpakai-rp').textContent = rpDari(buybackIndc * usd(out[1]));
+      }catch(e){ console.warn('Harga INDC kartu:', e); }
+    }else{
+      $('stat-buyback-terpakai-rp').textContent = rpDari(0);
     }
 
-    try{
-      const kurs = await ambilKursUsdtIdr();
-      const rp = (u) => 'Rp ' + Math.round(u * kurs).toLocaleString('id-ID');
-      $('stat-buyback-menunggu-rp').textContent = '≈ ' + rp(buybackMenunggu);
-      if(tx) $('stat-tx-total-rp').textContent = '≈ ' + rp(tx.totalUsd);
-      const router = new ethers.Contract(PANCAKE_ROUTER_ADDR, ROUTER_ABI, prov);
-      const out = await router.getAmountsOut(10n ** BigInt(dI), [INDC_ADDR, USDT_ADDR]);
-      $('stat-buyback-terpakai-rp').textContent = '≈ ' + rp(buybackIndc * usd(out[1]));
-    }catch(errRp){
-      console.warn('Gagal hitung tampilan Rupiah kartu transparansi:', errRp);
+    // 3) Riwayat transaksi: di belakang layar, hanya blok baru yang dibaca
+    if(!poolTxJalan){
+      poolTxJalan = true;
+      muatRiwayatTransaksi(prov).then(tx => {
+        $('stat-tx-jumlah').textContent = tx.jumlah.toLocaleString('id-ID');
+        $('stat-tx-total').textContent = fmt(tx.totalUsd);
+        $('stat-tx-total-rp').textContent = rpDari(tx.totalUsd);
+      }).catch(errTx => {
+        console.warn('Gagal baca riwayat transaksi:', errTx);
+        if($('stat-tx-jumlah').textContent === '...'){ $('stat-tx-jumlah').textContent = '—'; $('stat-tx-total').textContent = '—'; }
+      }).finally(() => { poolTxJalan = false; });
     }
+    // Rupiah untuk volume dari simpanan
+    if(POOL_TX.terakhir !== null) $('stat-tx-total-rp').textContent = rpDari(poolTxHitung().totalUsd);
   }catch(err){
     console.error('Gagal baca kartu transparansi dari kontrak:', err);
-    ID.forEach(id => { if($(id).textContent === '...') $(id).textContent = '—'; });
+    ['stat-buyback-menunggu','stat-buyback-terpakai','stat-tx-jumlah','stat-tx-total'].forEach(id => { if($(id).textContent === '...') $(id).textContent = '—'; });
   }
 }
 setInterval(() => { if(!document.hidden) fetchPoolStats(); }, 15000);
