@@ -582,10 +582,20 @@ function mStatusIkut(j) {
 async function mMuatAkun() {
   if (DEMO) { me = me || '0xDEMO'; M.ikut = { 1: true, 2: true, 6: true }; M.urut = { 1: 7, 2: 7, 6: 3 }; M.hak = 1200n * TEN(18); { const n0 = Math.floor(Date.now() / 1000); M.rw = { 1: { mulai: n0 - 2 * 86400, akhir: 0 }, 2: { mulai: n0 - 7.4 * 86400, akhir: 0 }, 6: { mulai: n0 - 7.2 * 86400 - 40000, akhir: 0 } }; } M.klaim = 35n * TEN(17); M.old = 1250n * TEN(9); M.antri = { 11: 10n * TEN(9) }; M.lp = 12n * TEN(17); M.pos = [{ id: 0, lp: 5n * TEN(17), mulai: BigInt(Math.floor(Date.now() / 1000) - 864000), kunci: 2592000n, bonusTotal: 30n * TEN(18), bonusDibayar: 8n * TEN(18), ditarik: false, pending: 2n * TEN(18) }]; return; }
   if (!me) return;
-  await Promise.all(IKUT_JALUR.map(async (j) => { try { M.ikut[j] = await ri.ikut(j, me); M.urut[j] = Number(await ri.urutan(j, me)); } catch (e) {} }));
-  try { await mRiwayatIkut(); } catch (e) {}
+  // Angka terakhir dari cache langsung ditampilkan (instan), lalu diperbarui dari blockchain.
+  const ckey = 'jalur_angka_' + me.toLowerCase();
+  try { const c = JSON.parse(localStorage.getItem(ckey) || 'null'); if (c) { M.hak = BigInt(c.hak); M.klaim = BigInt(c.klaim); M.old = BigInt(c.old); mRenderAkun(); } } catch (e) {}
+  // Dua angka terpenting dibaca lebih dulu dan langsung ditampilkan, tanpa menunggu bagian lain.
   const old = new ethers.Contract(OLD_ADDR, ABI_ERC20, provRead), lpc = new ethers.Contract(PAIR_ADDR, ABI_ERC20, provRead);
-  const r = await Promise.all([rc.hak(me), rc.klaimable(me), old.balanceOf(me), lpc.balanceOf(me), rc.jumlahPosLP(), ...TUKAR.map((j) => rc.antri(j, me))]);
+  const cepat = Promise.all([rc.hak(me), rc.klaimable(me), old.balanceOf(me)]).then((r) => {
+    M.hak = BigInt(r[0].toString()); M.klaim = BigInt(r[1].toString()); M.old = BigInt(r[2].toString());
+    mRenderAkun();
+    try { localStorage.setItem(ckey, JSON.stringify({ hak: M.hak.toString(), klaim: M.klaim.toString(), old: M.old.toString() })); } catch (e) {}
+  });
+  // Bagian lain dibaca bersamaan (tidak berurutan).
+  const ikutP = Promise.all(IKUT_JALUR.map(async (j) => { try { const [a, b2] = await Promise.all([ri.ikut(j, me), ri.urutan(j, me)]); M.ikut[j] = a; M.urut[j] = Number(b2); } catch (e) {} }));
+  const riwP = mRiwayatIkut().catch(() => {});
+  const r = await Promise.all([rc.hak(me), rc.klaimable(me), old.balanceOf(me), lpc.balanceOf(me), rc.jumlahPosLP(), ...TUKAR.map((j) => rc.antri(j, me)), cepat, ikutP, riwP]);
   M.hak = BigInt(r[0].toString()); M.klaim = BigInt(r[1].toString()); M.old = BigInt(r[2].toString()); M.lp = BigInt(r[3].toString());
   TUKAR.forEach((j, i) => { M.antri[j] = BigInt(r[5 + i].toString()); });
   const n = Number(r[4]); const dari = Math.max(0, n - 100); const ids = []; for (let i = dari; i < n; i++) ids.push(i);
@@ -639,7 +649,13 @@ function aktifkanDev() {
 
 // =================== WALLET & MULAI ===================
 const RPC_CADANGAN = ['https://bsc-dataseed1.binance.org','https://bsc-dataseed.binance.org','https://bsc-dataseed1.defibit.io','https://bsc-rpc.publicnode.com'];
+function bikinProv() {   // beberapa RPC sekaligus: bila satu lambat (>1,2 dtk), RPC berikutnya ikut dicoba, yang tercepat dipakai
+  try {
+    return new ethers.providers.FallbackProvider(RPC_CADANGAN.map((u, i) => ({ provider: new ethers.providers.StaticJsonRpcProvider(u, 56), priority: i + 1, weight: 1, stallTimeout: 1200 })), 1);
+  } catch (e) { return new ethers.providers.StaticJsonRpcProvider(RPC, 56); }
+}
 async function bacaOwner() {
+  try { const o0 = await rc.owner(); if (o0) return o0; } catch (e) {}   // pakai koneksi yang sudah ada dulu
   for (let i = 0; i < 2; i++) {
     for (const u of RPC_CADANGAN) {
       try {
@@ -662,16 +678,17 @@ async function connectWallet() {
     wc = new ethers.Contract(JALUR_ADDR, ABI, signer); wi = new ethers.Contract(IKUT_ADDR, ABI_IKUT, signer);
     document.getElementById('walletBtn').textContent = me.slice(0, 6) + '…' + me.slice(-4);
     isOwner = false;
-    const own = await bacaOwner();
-    if (own) isOwner = own.toLowerCase() === me.toLowerCase();
-    await mMuat(); aktifkanDev();
+    const ownP = bacaOwner().then((own) => { if (own) isOwner = own.toLowerCase() === me.toLowerCase(); }).catch(() => {});
+    await Promise.all([mMuatAkun().catch(() => {}), (window._pubP || Promise.resolve()), ownP]);
+    mRender(); mRenderAkun(); aktifkanDev();
   } catch (e) { toast('Gagal terhubung: ' + pesan(e)); }
 }
 (function mulai() {
   if (typeof ethers === 'undefined' && !DEMO) { toast('Gagal memuat pustaka, periksa koneksi', 8000); }
   if (typeof ethers === 'undefined') window.ethers = { utils: { formatBytes32String: (s) => s } };
-  if (!DEMO) { provRead = new ethers.providers.StaticJsonRpcProvider(RPC, 56); rc = new ethers.Contract(JALUR_ADDR, ABI, provRead); ri = new ethers.Contract(IKUT_ADDR, ABI_IKUT, provRead); }
-  mMuat().then(() => {
+  if (!DEMO) { provRead = bikinProv(); rc = new ethers.Contract(JALUR_ADDR, ABI, provRead); ri = new ethers.Contract(IKUT_ADDR, ABI_IKUT, provRead); }
+  window._pubP = mMuatPublik().catch(() => {});
+  window._pubP.then(() => (DEMO ? mMuatAkun().catch(() => {}) : null)).then(() => { mRender(); mRenderAkun(); }).then(() => {
     if (DEMO && location.search.includes('dev')) { isOwner = true; me = '0xDEMO'; aktifkanDev(); }
     if (DEMO) document.getElementById('walletBtn').textContent = '0xa16E…09Cc';
   });
