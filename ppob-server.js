@@ -153,6 +153,13 @@ app.post('/api/quote', async (req, res) => {
       hargaJual = hasil.hargaJual;
     }
 
+    // Pengaman: harga jual di bawah modal = margin minus, tidak boleh ditandatangani
+    // (kontrak menolak angka negatif, dan toko akan rugi). Produk ditahan sampai harganya dibenahi.
+    if (feeUntukQuote < 0) {
+      console.warn(`[server.js] Produk ${kodeProduk} ditahan: harga jual ${hargaJual} < modal ${hargaModalUntukQuote}`);
+      return res.status(409).json({ error: 'Produk ini sedang tidak tersedia. Coba produk lain atau coba lagi nanti.' });
+    }
+
     // Konversi Rupiah → USDT (18 desimal)
     const modalUsdt = ethers.parseUnits((hargaModalUntukQuote / usdtIdrRate).toFixed(18), 18);
     const profitUsdt = ethers.parseUnits((feeUntukQuote / usdtIdrRate).toFixed(18), 18);
