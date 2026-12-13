@@ -36,13 +36,26 @@ function getLastProcessedBlock() {
 }
 
 function saveLastProcessedBlock(blockNumber) {
+  // Hanya boleh maju (catch-up dan polling sama-sama menulis).
+  const lama = getLastProcessedBlock();
+  if (lama && lama >= blockNumber) return;
   fs.writeFileSync(LAST_BLOCK_FILE, String(blockNumber));
 }
+
+// Kunci dalam-memori: satu order tidak boleh diproses dua kali bersamaan.
+const _sedangDiproses = new Set();
 
 /**
  * Proses 1 order: cari nomor tujuan, eksekusi ke Digiflazz, lapor hasil.
  */
 async function handleOrder(order) {
+  if (_sedangDiproses.has(order.orderId)) return;
+  _sedangDiproses.add(order.orderId);
+  try { return await _handleOrder(order); }
+  finally { _sedangDiproses.delete(order.orderId); }
+}
+
+async function _handleOrder(order) {
   console.log(`\n[ppob-listener] Order baru terdeteksi: ${order.orderId}`);
   console.log(`  Produk       : ${order.productCode}`);
   console.log(`  Metode bayar : ${order.method}${order.versi === 2 ? ' (kontrak V2)' : ''}`);
@@ -321,8 +334,8 @@ async function catchUpMissedOrders() {
     // Gagal cek riwayat TIDAK BOLEH menghentikan listener (dengar order BARU
     // real-time harus tetap jalan). Progres terakhir sudah tersimpan; coba
     // lagi otomatis 60 detik lagi.
-    console.warn(`[ppob-listener] Gagal memeriksa order lama (${err.code || err.message}). Lanjut mode real-time, coba lagi 60 detik.`);
-    setTimeout(catchUpMissedOrders, 60000);
+    console.warn(`[ppob-listener] Gagal memeriksa order lama (${err.code || err.message}). Polling akan melanjutkan dari penanda terakhir.`);
+    // Polling di bawah melanjutkan dari penanda terakhir, tidak perlu mengulang.
   } finally {
     catchUpRunning = false;
   }
@@ -334,7 +347,7 @@ async function main() {
   console.log('═══════════════════════════════════════════');
   console.log(`  PPOBGateway  : ${process.env.PPOB_GATEWAY_ADDRESS} (lama)`);
   console.log(`  PPOBGatewayV2: ${blockchain.PPOB_V2_ADDRESS}`);
-  console.log(`  RPC          : ${process.env.RPC_URL}`);
+  console.log(`  RPC          : (disembunyikan)`);
 
   const pausedLama = await blockchain.isPausedFor(1);
   const pausedV2 = await blockchain.isPausedFor(2);
@@ -346,15 +359,12 @@ async function main() {
   await catchUpMissedOrders();
 
   // 2. Dengarkan event baru secara real-time
+  // Polling getLogs dimulai dari blok terakhir yang tersimpan (atau sekarang
+  // kalau belum ada). Progres disimpan setiap potongan blok sukses.
   blockchain.listenForOrders(async (order) => {
-    await handleOrder(order);
-    // Simpan penanda blok hanya kalau scan riwayat sudah beres — kalau belum,
-    // menyimpan blok terbaru akan melompati blok yang belum sempat dipindai.
-    if (catchUpDone) {
-      const currentBlock = await blockchain.provider.getBlockNumber();
-      saveLastProcessedBlock(currentBlock);
-    }
-  });
+    try { await handleOrder(order); }
+    catch (e) { console.error('[ppob-listener] Gagal memproses order', order.orderId, e.message); }
+  }, { fromBlock: getLastProcessedBlock(), onProgress: saveLastProcessedBlock });
 
   // 2b. Dengarkan event BuybackExecuted — catat ke "Dana Buyback — Sudah
   // Terpakai" setiap kali kejadian, real-time, tanpa perlu scan ulang

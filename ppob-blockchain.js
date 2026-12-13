@@ -98,19 +98,57 @@ function _mapEventOrder(args, txHash, versi) {
  * (lama dan baru).
  * @param {Function} onOrderCreated  callback(orderData)
  */
-function listenForOrders(onOrderCreated) {
-  contractOld.on('OrderCreated', (orderId, user, productCodeBytes, method, amountPaid, modalUsdt, profitUsdt, event) => {
-    onOrderCreated(_mapEventOrder(
-      { orderId, user, productCode: productCodeBytes, method, amountPaid, modalUsdt, profitUsdt },
-      event.log.transactionHash, 1));
+function listenForOrders(onOrderCreated, opts = {}) {
+  // Polling eth_getLogs (BUKAN filter eth_newFilter) supaya jalan di semua RPC
+  // (Ankr dll menonaktifkan filter) dan tidak kena "filter not found".
+  _mulaiPolling('order', {
+    fromBlock: opts.fromBlock,
+    onProgress: opts.onProgress,
+    scan: async (from, to) => {
+      const [evOld, evV2] = await Promise.all([
+        contractOld.queryFilter('OrderCreated', from, to),
+        contractV2.queryFilter('OrderCreated', from, to),
+      ]);
+      const semua = [
+        ...evOld.map((e) => ({ blk: e.blockNumber, idx: e.index, o: _mapEventOrder(e.args, e.transactionHash, 1) })),
+        ...evV2.map((e) => ({ blk: e.blockNumber, idx: e.index, o: _mapEventOrder(e.args, e.transactionHash, 2) })),
+      ].sort((x, y) => (x.blk - y.blk) || (x.idx - y.idx));
+      for (const it of semua) await onOrderCreated(it.o);
+    },
   });
-  contractV2.on('OrderCreated', (orderId, user, productCodeBytes, method, amountPaid, modalUsdt, profitUsdt, event) => {
-    onOrderCreated(_mapEventOrder(
-      { orderId, user, productCode: productCodeBytes, method, amountPaid, modalUsdt, profitUsdt },
-      event.log.transactionHash, 2));
-  });
+  console.log('[blockchain.js] Mendengarkan event OrderCreated (polling) dari', process.env.PPOB_GATEWAY_ADDRESS, '(lama) dan', PPOB_V2_ADDRESS, '(V2)');
+}
 
-  console.log('[blockchain.js] Mendengarkan event OrderCreated dari', process.env.PPOB_GATEWAY_ADDRESS, '(lama) dan', PPOB_V2_ADDRESS, '(V2)');
+// Polling umum: tiap POLL_MS ambil log dari blok setelah kursor sampai head.
+// Kursor hanya maju kalau scan sukses, jadi gagal RPC tidak melewati blok.
+const POLL_MS = Number(process.env.LISTENER_POLL_MS) || 10000;
+const POLL_CHUNK = 900;
+function _mulaiPolling(nama, { fromBlock, onProgress, scan }) {
+  let cursor = null; // blok terakhir yang sudah diproses
+  if (Number.isFinite(fromBlock) && fromBlock > 0) cursor = fromBlock;
+  let gagalBeruntun = 0;
+  async function putaran() {
+    try {
+      const head = await provider.getBlockNumber();
+      if (cursor === null) cursor = head; // pertama kali: mulai dari sekarang
+      while (cursor < head) {
+        const from = cursor + 1;
+        const to = Math.min(head, cursor + POLL_CHUNK);
+        await scan(from, to);
+        cursor = to;
+        if (onProgress) { try { onProgress(cursor); } catch (_) {} }
+      }
+      gagalBeruntun = 0;
+    } catch (err) {
+      gagalBeruntun++;
+      if (gagalBeruntun === 1 || gagalBeruntun % 10 === 0) {
+        console.warn(`[blockchain.js] Polling ${nama} gagal (${err.code || err.message}), diulang otomatis (${gagalBeruntun}x).`);
+      }
+    } finally {
+      setTimeout(putaran, POLL_MS);
+    }
+  }
+  putaran();
 }
 
 /**
@@ -241,22 +279,32 @@ async function _desimalIndc() {
 }
 
 function listenForBuyback(onBuybackExecuted) {
-  contractOld.on('BuybackExecuted', (usdtSpent, indcReceived, event) => {
-    onBuybackExecuted({
-      usdtSpent: Number(ethers.formatUnits(usdtSpent, 18)),
-      indcReceived: Number(ethers.formatUnits(indcReceived, 9)), // INDC lama = 9 desimal
-      txHash: event.log.transactionHash,
-    });
+  _mulaiPolling('buyback', {
+    scan: async (from, to) => {
+      const [evOld, evV2] = await Promise.all([
+        contractOld.queryFilter('BuybackExecuted', from, to),
+        contractV2.queryFilter('BuybackExecuted', from, to),
+      ]);
+      for (const e of evOld) {
+        onBuybackExecuted({
+          usdtSpent: Number(ethers.formatUnits(e.args[0], 18)),
+          indcReceived: Number(ethers.formatUnits(e.args[1], 9)), // INDC lama = 9 desimal
+          txHash: e.transactionHash,
+        });
+      }
+      if (evV2.length) {
+        const dec = await _desimalIndc();
+        for (const e of evV2) {
+          onBuybackExecuted({
+            usdtSpent: Number(ethers.formatUnits(e.args[0], 18)),
+            indcReceived: Number(ethers.formatUnits(e.args[1], dec)),
+            txHash: e.transactionHash,
+          });
+        }
+      }
+    },
   });
-  contractV2.on('BuybackExecuted', async (usdtSpent, indcReceived, event) => {
-    const dec = await _desimalIndc();
-    onBuybackExecuted({
-      usdtSpent: Number(ethers.formatUnits(usdtSpent, 18)),
-      indcReceived: Number(ethers.formatUnits(indcReceived, dec)),
-      txHash: event.log.transactionHash,
-    });
-  });
-  console.log('[blockchain.js] Mendengarkan event BuybackExecuted (lama + V2)');
+  console.log('[blockchain.js] Mendengarkan event BuybackExecuted (polling, lama + V2)');
 }
 
 module.exports = {
