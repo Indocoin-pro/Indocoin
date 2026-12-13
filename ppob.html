@@ -2649,28 +2649,33 @@ async function bkMuat(paksa){
     const kepala = await prov.getBlockNumber();
     let dari = BK.terakhir === null ? PPOB_V2_BLOK_AWAL : BK.terakhir + 1;
     while(dari <= kepala){
-      const sampai = Math.min(dari + BK.chunk - 1, kepala);
-      let logs;
+      const rentang = [];
+      for(let x = dari; x <= kepala && rentang.length < 6; x += BK.chunk){
+        rentang.push([x, Math.min(x + BK.chunk - 1, kepala)]);
+      }
+      let hasil;
       try{
-        logs = await prov.getLogs({ address: PPOB_V2_ADDR, topics: topik, fromBlock: dari, toBlock: sampai });
+        hasil = await Promise.all(rentang.map(([x, y]) => prov.getLogs({ address: PPOB_V2_ADDR, topics: topik, fromBlock: x, toBlock: y })));
       }catch(e){
         if(BK.chunk > 2000){ BK.chunk = Math.max(2000, Math.floor(BK.chunk / 2)); continue; }
         throw e;
       }
-      for(const lg of logs){
-        const ev = iface.parseLog(lg);
-        if(!ev) continue;
-        if(ev.name === 'OrderCreated'){
-          BK.dibuat.set(ev.args.orderId, { method: Number(ev.args.method), paid: ev.args.amountPaid, modal: ev.args.modalUsdt, profit: ev.args.profitUsdt });
-        }else if(ev.name === 'OrderSucceeded') BK.sukses.add(ev.args.orderId);
-        else if(ev.name === 'OrderRefunded') BK.refund.add(ev.args.orderId);
-        else if(ev.name === 'IndcSold') BK.jual += ev.args.indcSold;
-        else if(ev.name === 'Withdrawn'){
-          if(String(ev.args.token).toLowerCase() === INDC_ADDR.toLowerCase()) BK.tarik.push({ to: String(ev.args.to).toLowerCase(), amount: ev.args.amount });
+      for(const logs of hasil){
+        for(const lg of logs){
+          const ev = iface.parseLog(lg);
+          if(!ev) continue;
+          if(ev.name === 'OrderCreated'){
+            BK.dibuat.set(ev.args.orderId, { method: Number(ev.args.method), paid: ev.args.amountPaid, modal: ev.args.modalUsdt, profit: ev.args.profitUsdt });
+          }else if(ev.name === 'OrderSucceeded') BK.sukses.add(ev.args.orderId);
+          else if(ev.name === 'OrderRefunded') BK.refund.add(ev.args.orderId);
+          else if(ev.name === 'IndcSold') BK.jual += ev.args.indcSold;
+          else if(ev.name === 'Withdrawn'){
+            if(String(ev.args.token).toLowerCase() === INDC_ADDR.toLowerCase()) BK.tarik.push({ to: String(ev.args.to).toLowerCase(), amount: ev.args.amount });
+          }
         }
       }
-      BK.terakhir = sampai;
-      dari = sampai + 1;
+      BK.terakhir = rentang[rentang.length - 1][1];
+      dari = BK.terakhir + 1;
     }
     await bkHitung();
     info.textContent = 'Dihitung dari catatan kontrak, bukan pencatatan manual. Diperbarui ' + new Date().toLocaleTimeString('id-ID') + '.';
