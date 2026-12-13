@@ -616,6 +616,27 @@ body{background:#ffffff;color:#0f2942;font-family:'Manrope',sans-serif;min-heigh
         <div class="dv-hint">Satu transaksi: INDC dijual lewat PancakeSwap dan hasil USDT langsung masuk Cadangan. Kalau harga bergeser lebih dari batas minimal, transaksi dibatalkan otomatis. Tarik manual tetap ada di bagian Tarik Dana.</div>
       </div></div>
 
+      <div class="dv-acc"><div class="dv-acc-h" onclick="dvToggle(this)"><b>Pembukuan INDC</b><span>▾</span></div><div class="dv-acc-b">
+        <div class="ringkas" style="margin-top:0;margin-bottom:10px;">
+          <div class="ringkas-row"><span>Total INDC masuk dari order</span><b id="bk-total">—</b></div>
+          <div class="ringkas-row"><span>Bagian modal</span><b id="bk-modal">—</b></div>
+          <div class="ringkas-row"><span>Margin: buyback (<span id="bk-pb">70</span>%)</span><b id="bk-b">—</b></div>
+          <div class="ringkas-row"><span>Margin: penampung (<span id="bk-pp">30</span>%)</span><b id="bk-p">—</b></div>
+          <div class="ringkas-row"><span>Sudah dijual</span><b id="bk-jual">—</b></div>
+          <div class="ringkas-row"><span>Sudah ditarik ke penampung</span><b id="bk-tpen">—</b></div>
+          <div class="ringkas-row"><span>Sudah ditarik ke wallet lain</span><b id="bk-tlain">—</b></div>
+        </div>
+        <div class="dv-stat" style="margin-bottom:10px;">
+          <div><small>Boleh dijual (modal)</small><b id="bk-s-jual">—</b></div>
+          <div><small>Harus ditahan (buyback)</small><b id="bk-s-tahan">—</b></div>
+          <div><small>Jatah penampung belum ditarik</small><b id="bk-s-pen">—</b></div>
+        </div>
+        <div class="dv-hint" id="bk-warn" style="color:#b45309;display:none;margin-bottom:8px;"></div>
+        <button class="btn-buy-confirm" style="margin-top:0;" onclick="bkKirimPenampung()">KIRIM JATAH PENAMPUNG</button>
+        <div class="dv-row" style="margin-top:8px;"><button class="dv-btn ghost" onclick="bkMuat(true)">MUAT ULANG</button><button class="dv-btn ghost" onclick="bkUnduhCsv()">UNDUH CSV</button></div>
+        <div class="dv-hint" id="bk-info">Dihitung dari catatan kontrak, bukan pencatatan manual.</div>
+      </div></div>
+
       <div class="dv-acc"><div class="dv-acc-h" onclick="dvToggle(this)"><b>Alamat &amp; Token</b><span>▾</span></div><div class="dv-acc-b">
         <div class="dv-addr"><small>Kontrak PPOB V2</small><span id="dv-a-kontrak">—</span></div>
         <div class="dv-fld"><div class="dv-addr" style="margin-bottom:6px;"><small>Wallet penampung (30%)</small><span id="dv-a-pen">—</span></div><div class="dv-row"><input id="dv-n-pen" placeholder="Alamat baru 0x…"><button class="dv-btn" onclick="dvGantiAlamat('pen','dv-n-pen','wallet penampung')">GANTI</button></div></div>
@@ -2231,6 +2252,7 @@ async function dvKirim(label, fn, konfirmasi){
     const rc = await tx.wait();
     dvStatus(label + ' berhasil.', 'ok');
     muatPanelDev();
+    bkMuat(false);
     return rc;
   }catch(err){
     console.error('Panel Dev:', label, err);
@@ -2245,6 +2267,7 @@ async function bukaPanelDev(){
   history.pushState({...state}, '', '#dev');
   dvStatus('Memuat data kontrak...', '');
   muatPanelDev();
+  bkMuat(false);
 }
 
 async function muatPanelDev(){
@@ -2544,6 +2567,140 @@ async function dvJualIndc(){
 }
 
 // ----- alamat & token -----
+
+// ================= PEMBUKUAN INDC (dibaca dari catatan kontrak) =================
+// Tiap order INDC: bagian modal = INDC dibayar x modal / (modal + margin); sisanya margin.
+// Margin dibagi sesuai porsi buyback kontrak (default 70%) dan penampung (30%).
+// Penjualan INDC dihitung memakai bagian modal lebih dulu; penarikan ke wallet penampung
+// dihitung sebagai jatah penampung.
+const BK = { terakhir: null, dibuat: new Map(), sukses: new Set(), refund: new Set(), jual: 0n, tarik: [], chunk: 50000, hasil: null, sibuk: false };
+
+async function bkMuat(paksa){
+  if(!isDevWallet || BK.sibuk) return;
+  BK.sibuk = true;
+  const info = $dv('bk-info');
+  try{
+    if(paksa){ BK.terakhir = null; BK.dibuat.clear(); BK.sukses.clear(); BK.refund.clear(); BK.jual = 0n; BK.tarik = []; }
+    info.textContent = 'Membaca catatan kontrak...';
+    const prov = new ethers.JsonRpcProvider('https://bsc.publicnode.com');
+    const iface = new ethers.Interface([
+      'event OrderCreated(bytes32 indexed orderId, address indexed user, bytes32 indexed productCode, uint8 method, uint256 amountPaid, uint256 modalUsdt, uint256 profitUsdt)',
+      'event OrderSucceeded(bytes32 indexed orderId)',
+      'event OrderRefunded(bytes32 indexed orderId, bool byTimeout)',
+      'event IndcSold(uint256 indcSold, uint256 usdtToCadangan)',
+      'event Withdrawn(address indexed token, address indexed to, uint256 amount, bytes32 kind)'
+    ]);
+    const topik = [['OrderCreated','OrderSucceeded','OrderRefunded','IndcSold','Withdrawn'].map(n => iface.getEvent(n).topicHash)];
+    const kepala = await prov.getBlockNumber();
+    let dari = BK.terakhir === null ? PPOB_V2_BLOK_AWAL : BK.terakhir + 1;
+    while(dari <= kepala){
+      const sampai = Math.min(dari + BK.chunk - 1, kepala);
+      let logs;
+      try{
+        logs = await prov.getLogs({ address: PPOB_V2_ADDR, topics: topik, fromBlock: dari, toBlock: sampai });
+      }catch(e){
+        if(BK.chunk > 2000){ BK.chunk = Math.max(2000, Math.floor(BK.chunk / 2)); continue; }
+        throw e;
+      }
+      for(const lg of logs){
+        const ev = iface.parseLog(lg);
+        if(!ev) continue;
+        if(ev.name === 'OrderCreated'){
+          BK.dibuat.set(ev.args.orderId, { method: Number(ev.args.method), paid: ev.args.amountPaid, modal: ev.args.modalUsdt, profit: ev.args.profitUsdt });
+        }else if(ev.name === 'OrderSucceeded') BK.sukses.add(ev.args.orderId);
+        else if(ev.name === 'OrderRefunded') BK.refund.add(ev.args.orderId);
+        else if(ev.name === 'IndcSold') BK.jual += ev.args.indcSold;
+        else if(ev.name === 'Withdrawn'){
+          if(String(ev.args.token).toLowerCase() === INDC_ADDR.toLowerCase()) BK.tarik.push({ to: String(ev.args.to).toLowerCase(), amount: ev.args.amount });
+        }
+      }
+      BK.terakhir = sampai;
+      dari = sampai + 1;
+    }
+    await bkHitung();
+    info.textContent = 'Dihitung dari catatan kontrak, bukan pencatatan manual. Diperbarui ' + new Date().toLocaleTimeString('id-ID') + '.';
+  }catch(err){
+    console.error('Pembukuan INDC:', err);
+    info.textContent = 'Gagal membaca catatan kontrak. Tekan MUAT ULANG.';
+  }finally{
+    BK.sibuk = false;
+  }
+}
+
+async function bkHitung(){
+  const dI = DV.dI || 18;
+  const fm = (w) => fmtAngka(parseFloat(ethers.formatUnits(w, dI)), 2);
+  const g = await dvBaca();
+  const [pen, bps] = await Promise.all([g.walletPenampung(), g.buybackBps()]);
+  const penL = String(pen).toLowerCase();
+  const pb = BigInt(bps), pp = 10000n - pb;
+  let total = 0n, modal = 0n, margin = 0n;
+  BK.baris = [];
+  let no = 0;
+  for(const [id, o] of BK.dibuat){
+    if(o.method !== 2 || BK.refund.has(id)) continue;
+    no++;
+    const dasar = o.modal + o.profit;
+    const m = dasar > 0n ? (o.paid * o.modal) / dasar : o.paid;
+    const mg = o.paid - m;
+    total += o.paid; modal += m; margin += mg;
+    BK.baris.push({ no, id, paid: o.paid, m, mg, mb: (mg * pb) / 10000n, mp: mg - (mg * pb) / 10000n, modalUsd: o.modal, profitUsd: o.profit, sukses: BK.sukses.has(id) });
+  }
+  const mBuy = (margin * pb) / 10000n;
+  const mPen = margin - mBuy;
+  let tPen = 0n, tLain = 0n;
+  for(const t of BK.tarik){ if(t.to === penL) tPen += t.amount; else tLain += t.amount; }
+  const jual = BK.jual;
+  const jualDariModal = jual > modal ? modal : jual;
+  const jualDariMargin = jual - jualDariModal;
+  const sisaModal = modal - jualDariModal;
+  const sisaPen = mPen > tPen ? mPen - tPen : 0n;
+  const sisaTahan = mBuy > (jualDariMargin + tLain) ? mBuy - jualDariMargin - tLain : 0n;
+  BK.hasil = { sisaPen, pen };
+  $dv('bk-total').textContent = fm(total) + ' INDC';
+  $dv('bk-modal').textContent = fm(modal) + ' INDC';
+  $dv('bk-b').textContent = fm(mBuy) + ' INDC';
+  $dv('bk-p').textContent = fm(mPen) + ' INDC';
+  $dv('bk-jual').textContent = fm(jual) + ' INDC';
+  $dv('bk-tpen').textContent = fm(tPen) + ' INDC';
+  $dv('bk-tlain').textContent = fm(tLain) + ' INDC';
+  $dv('bk-pb').textContent = String(Number(pb) / 100);
+  $dv('bk-pp').textContent = String(Number(pp) / 100);
+  $dv('bk-s-jual').textContent = fm(sisaModal);
+  $dv('bk-s-tahan').textContent = fm(sisaTahan);
+  $dv('bk-s-pen').textContent = fm(sisaPen);
+  const w = $dv('bk-warn');
+  const pesan = [];
+  if(jualDariMargin > 0n) pesan.push('Penjualan melebihi bagian modal sebesar ' + fm(jualDariMargin) + ' INDC, berarti mengambil dari margin buyback.');
+  if(tLain > 0n) pesan.push('Ada penarikan ' + fm(tLain) + ' INDC ke wallet selain penampung; dihitung mengurangi bagian buyback.');
+  w.style.display = pesan.length ? 'block' : 'none';
+  w.textContent = pesan.join(' ');
+}
+
+function bkKirimPenampung(){
+  if(!BK.hasil || BK.hasil.sisaPen <= 0n){ dvStatus('Belum ada jatah penampung yang bisa dikirim.', 'err'); return; }
+  const jumlah = BK.hasil.sisaPen;
+  const tujuan = BK.hasil.pen;
+  const teks = fmtAngka(parseFloat(ethers.formatUnits(jumlah, DV.dI || 18)), 2);
+  dvKirim('Kirim jatah penampung', g => g.withdrawFree(INDC_ADDR, tujuan, jumlah),
+    'Kirim ' + teks + ' INDC ke wallet penampung?\n' + tujuan).then(rc => { if(rc) bkMuat(false); });
+}
+
+function bkUnduhCsv(){
+  if(!BK.baris || !BK.baris.length){ dvStatus('Belum ada order INDC untuk diunduh.', 'err'); return; }
+  const dI = DV.dI || 18;
+  const f = (w) => ethers.formatUnits(w, dI);
+  const u = (w) => ethers.formatUnits(w, 18);
+  const kepala = 'no,order_id,status,indc_dibayar,indc_bagian_modal,indc_margin,indc_margin_buyback,indc_margin_penampung,modal_usdt,margin_usdt';
+  const isi = BK.baris.map(r => [r.no, r.id, r.sukses ? 'sukses' : 'proses', f(r.paid), f(r.m), f(r.mg), f(r.mb), f(r.mp), u(r.modalUsd), u(r.profitUsd)].join(','));
+  const blob = new Blob([[kepala].concat(isi).join('\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'pembukuan-indc-' + new Date().toISOString().slice(0, 10) + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
 function dvGantiAlamat(jenis, idInput, label){
   const a = String($dv(idInput).value).trim();
   if(!ethers.isAddress(a)){ dvStatus('Alamat tidak valid.', 'err'); return; }
