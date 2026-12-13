@@ -474,6 +474,7 @@ function mRender() {
   const el = document.getElementById('jalurCards'); let html = '<div class="jd" style="margin:6px 2px 8px;font-size:12px;">Jalur yang tersedia</div><div class="jd" style="margin:0 2px 10px;font-size:12px;">Angka di setiap jalur adalah patokan dan dapat disesuaikan.</div>';
   for (let j = 1; j <= 11; j++) {
     const on = !!M.aktif[j] && !SEGERA.includes(j);
+    const tahu = M.aktif[j] !== undefined || SEGERA.includes(j);   // status belum terbaca = jangan tampilkan NONAKTIF
     let aksi = '';
     if (TUKAR.includes(j)) {
       const a = M.antri[j] || 0n;
@@ -504,7 +505,7 @@ function mRender() {
       else pilIkut = `<button class="ik off" onclick="mIkut(${j})">IKUT</button>`;
       if (!(me && st.s === 'aktif')) sembunyiBdg = true;   // belum ikut: tidak ada label AKTIF
     }
-    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}${infoIkut}</div><div class="hdr">${sembunyiBdg ? '' : `<span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>`}${pilIkut}</div></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
+    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}${infoIkut}</div><div class="hdr">${(sembunyiBdg || !tahu) ? '' : `<span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>`}${pilIkut}</div></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
   }
   el.innerHTML = html;
 }
@@ -518,6 +519,16 @@ function mRenderAkun() {
   const r = M.rasioHak; g('mRasio').textContent = r === 1000000000n ? '1 : 1' : fmt(r, 9, 4) + ' : 1';
 }
 
+async function muatPublikLengkap() {   // ulangi pembacaan data publik bila ada yang gagal (RPC publik kadang menolak sebagian panggilan)
+  for (let i = 0; i < 4; i++) {
+    await mMuatPublik();
+    if (DEMO) return;
+    mRender();
+    const kurang = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some((j) => M.aktif[j] === undefined) || PARAM.some(([j, k]) => M.p[j + k] === undefined) || TUKAR.some((j) => !M.t[j]);
+    if (!kurang) return;
+    await new Promise((r) => setTimeout(r, 1200 * (i + 1)));
+  }
+}
 async function mMuatPublik() {
   if (DEMO) {
     for (let j = 1; j <= 11; j++) M.aktif[j] = j !== 9 && j !== 4;
@@ -698,7 +709,7 @@ async function connectWallet() {
   if (typeof ethers === 'undefined' && !DEMO) { toast('Gagal memuat pustaka, periksa koneksi', 8000); }
   if (typeof ethers === 'undefined') window.ethers = { utils: { formatBytes32String: (s) => s } };
   if (!DEMO) { provRead = new ethers.providers.StaticJsonRpcProvider(RPC, 56); rc = new ethers.Contract(JALUR_ADDR, ABI, provRead); ri = new ethers.Contract(IKUT_ADDR, ABI_IKUT, provRead); }
-  window._pubP = mMuatPublik().catch(() => {});
+  window._pubP = muatPublikLengkap().catch(() => {});
   window._pubP.then(() => (DEMO ? mMuatAkun().catch(() => {}) : null)).then(() => { mRender(); mRenderAkun(); }).then(() => {
     if (DEMO && location.search.includes('dev')) { isOwner = true; me = '0xDEMO'; aktifkanDev(); }
     if (DEMO) document.getElementById('walletBtn').textContent = '0xa16E…09Cc';
