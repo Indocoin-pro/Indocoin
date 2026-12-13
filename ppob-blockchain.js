@@ -25,7 +25,7 @@ const PAYMENT_METHOD = { 0: 'USDT', 1: 'PLATFORM_INDC', 2: 'EXTERNAL_INDC' };
 const ORDER_STATUS = { 0: 'CREATED', 1: 'SUCCESS', 2: 'REFUNDED' };
 
 // ── Kontrak PPOBGatewayV2 (baru) ─────────────────────────────────
-const PPOB_V2_ADDRESS = process.env.PPOB_GATEWAY_V2_ADDRESS || '0x3325c704bD1A6Be812EFBD6DF404EC721b22C7B0';
+const PPOB_V2_ADDRESS = process.env.PPOB_GATEWAY_V2_ADDRESS || '0xBFa2aCF21D6565EC50D351064892F038B505aC4F';
 const PPOB_V2_ABI = [
   'event OrderCreated(bytes32 indexed orderId, address indexed user, bytes32 indexed productCode, uint8 method, uint256 amountPaid, uint256 modalUsdt, uint256 profitUsdt)',
   'event OrderToken(bytes32 indexed orderId, address token)',
