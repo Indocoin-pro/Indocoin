@@ -316,6 +316,7 @@ let idxSeen = new Set(idxState.edges.map(e => e[0]));
 let idxStatus = { lastBlock: idxState.lastBlock, head: 0, indexed: idxSeen.size, onChain: null, lengkap: null, updatedAt: null };
 let idxRunning = false;
 let idxChunk = 20000;
+let idxOkBeruntun = 0;
 let idxMax = 50000;   // batas rentang yang terbukti diterima RPC (turun otomatis kalau ditolak)
 
 function idxRebuildMap() {
@@ -356,10 +357,12 @@ async function idxJalan() {
           new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 20000))
         ]);
       } catch(e) {
+        idxOkBeruntun = 0;
         if (idxChunk > 1000) { idxChunk = Math.max(1000, Math.floor(idxChunk / 2)); idxMax = idxChunk; continue; } // rentang kegedean → kecilkan
-        console.log('⚠️ indexer: gagal baca blok', from, '-', to, '→ lanjut menit depan.');
+        console.log('⚠️ indexer: gagal baca blok', from, '-', to, '(' + String((e && e.message) || e).slice(0, 80) + ') → lanjut menit depan.');
         break;
       }
+      await new Promise(r => setTimeout(r, 120)); // jeda kecil antar permintaan supaya tidak kena batas laju RPC
       for (const lg of logs) {
         const user = ('0x' + lg.topics[1].slice(26)).toLowerCase();
         const upline = ('0x' + lg.topics[2].slice(26)).toLowerCase();
@@ -372,6 +375,8 @@ async function idxJalan() {
       }
       idxState.lastBlock = to; // maju hanya setelah rentang ini sukses terbaca
       from = to + 1;
+      // Batas rentang dicoba naik lagi pelan-pelan setelah 20 sukses berturut-turut (kegagalan sesaat tidak mengunci kecepatan selamanya).
+      if (++idxOkBeruntun >= 20 && idxMax < 50000) { idxMax = Math.min(50000, idxMax * 2); idxOkBeruntun = 0; }
       if (idxChunk < idxMax) idxChunk = Math.min(idxMax, idxChunk * 2);
       // Laporan & simpan berkala, supaya bacaan awal yang panjang kelihatan progresnya dan tidak mulai dari nol kalau server restart.
       idxStatus = { ...idxStatus, lastBlock: idxState.lastBlock, head, indexed: idxSeen.size };
