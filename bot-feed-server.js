@@ -29,6 +29,7 @@ const MS_MASTER_CA   = "0xde257f4C4fe50A650E7D7771ebe43a842CBE35D9";
 const MS_BASE_MEMBER = 75;
 const MS_BASE_STAKER = 17;
 const MS_RPC_LIST = [
+  ...(process.env.RPC_URL ? [process.env.RPC_URL] : []), // RPC pribadi (kunci diisi lewat lingkungan PM2, bukan di file)
   "https://bsc-dataseed1.binance.org/",
   "https://bsc-dataseed2.binance.org/",
   "https://bsc-dataseed3.binance.org/",
@@ -76,6 +77,7 @@ async function msRefresh() {
     msSaveCache();
   }
   // Kalau semua RPC gagal: cache lama tetap dipakai, tidak ditimpa.
+  else console.log('⚠️ member-stats: semua RPC gagal, angka lama dipertahankan.');
 }
 setInterval(msRefresh, MS_REFRESH_MS);
 msRefresh();
@@ -290,64 +292,109 @@ function pcSaveDownlineMap() {
 }
 let downlineMap = pcLoadDownlineMap();
 
-async function pcGetDirectDownlines(addr) {
-  const provider = await pcGetProvider();
-  if (!provider) return [];
+// ═══════════════════════════════════════════════════════════════
+//  PENCATAT KEJADIAN (INDEXER) — pengganti penelusuran satu-per-satu.
+//  Kontrak Master memancarkan event Registered(user, upline, time) setiap
+//  ada member daftar. Server cukup membaca event itu SEKALI, mengingat
+//  blok terakhir yang sudah dibaca, lalu tiap menit hanya membaca blok
+//  baru. Beban tetap kecil walau member jadi puluhan ribu, dan data
+//  tidak pernah ditimpa dengan hasil yang tidak lengkap.
+//  WAJIB isi env MASTER_START_BLOCK (blok pembuatan kontrak Master).
+// ═══════════════════════════════════════════════════════════════
+const IDX_FILE        = path.join(__dirname, 'master-index.json');
+const IDX_INTERVAL_MS = 60 * 1000;
+const IDX_SAFE_BLOCKS = 5;                 // jangan baca 5 blok terakhir (hindari reorg)
+const IDX_START_BLOCK = parseInt(process.env.MASTER_START_BLOCK || '0', 10);
+const IDX_IFACE = new ethers.utils.Interface(["event Registered(address indexed user, address indexed upline, uint256 time)"]);
+const IDX_TOPIC = IDX_IFACE.getEventTopic('Registered');
+const IDX_TOPIC_BSCSCAN = '0x199098452639b249bef6f727bc09ce903cece47ca72a8518bef9367ad39b6de7';
+const IDX_ZERO = '0x0000000000000000000000000000000000000000';
+
+let idxState = { lastBlock: 0, edges: [] }; // edges: [[user, upline], ...]
+try { idxState = JSON.parse(fs.readFileSync(IDX_FILE, 'utf-8')); } catch(e) {}
+let idxSeen = new Set(idxState.edges.map(e => e[0]));
+let idxStatus = { lastBlock: idxState.lastBlock, head: 0, indexed: idxSeen.size, onChain: null, lengkap: null, updatedAt: null };
+let idxRunning = false;
+let idxChunk = 20000;
+
+function idxRebuildMap() {
+  const m = {};
+  for (const [user, upline] of idxState.edges) {
+    if (!upline || upline === IDX_ZERO || upline === user) continue;
+    (m[upline] = m[upline] || []).push(user);
+  }
+  downlineMap = m;
+}
+function idxSave() {
   try {
-    const c = new ethers.Contract(MS_MASTER_CA, MASTER_TREE_ABI, provider);
-    const list = await Promise.race([
-      c.getDirectDownlines(addr),
-      new Promise((_,rej)=>setTimeout(()=>rej('timeout'), 6000))
-    ]);
-    return list.map(a => a.toLowerCase());
-  } catch(e) { return []; }
+    fs.writeFileSync(IDX_FILE + '.tmp', JSON.stringify(idxState));
+    fs.renameSync(IDX_FILE + '.tmp', IDX_FILE); // tulis aman: file lama tidak rusak kalau mati di tengah jalan
+  } catch(e) { console.log('⚠️ indexer: gagal simpan file:', e.message); }
 }
 
-// Telusuri pohon downline level demi level (BFS) dari root, kumpulkan SEMUA
-// alamat yang pernah ketemu, catat siapa-punya-downline-siapa (downlineMap),
-// dan antrekan yang belum pernah dicek program-nya.
-async function crawlDownlineTree() {
-  if (PC_ROOT_ADDRESSES.length === 0) {
-    console.log('⚠️ PC_ROOT_ADDRESSES masih kosong — isi dulu alamat wallet paling atas biar tree crawler jalan.');
+async function idxJalan() {
+  if (idxRunning) return;
+  if (!IDX_START_BLOCK && !idxState.lastBlock) {
+    console.log('⚠️ indexer: MASTER_START_BLOCK belum diisi — indexer belum jalan.');
     return;
   }
-  let frontier = PC_ROOT_ADDRESSES.map(a => a.toLowerCase());
-  let newlyFound = 0;
-  let depth = 0;
-  const BATCH = 5;
-  const freshMap = {}; // dibangun ulang tiap crawl, biar downline yang lepas/baru ikut ke-update
-
-  while (frontier.length > 0 && depth < 20) { // guard: maks 20 level kedalaman
-    depth++;
-    const nextFrontier = [];
-    for (let i = 0; i < frontier.length; i += BATCH) {
-      const chunk = frontier.slice(i, i + BATCH);
-      const results = await Promise.all(chunk.map(a => pcGetDirectDownlines(a)));
-      chunk.forEach((addr, idx) => {
-        const downlines = results[idx];
-        freshMap[addr] = downlines;
-        for (const d of downlines) {
-          if (!pcKnownAddrs.has(d)) {
-            pcKnownAddrs.add(d);
-            newlyFound++;
-          }
-          if (!pcIsFresh(d)) pcQueue.add(d); // antrekan buat dicek/refresh program-nya
-          nextFrontier.push(d);
-        }
-      });
-      await new Promise(r => setTimeout(r, 300)); // jeda kecil antar batch, hemat RPC
+  idxRunning = true;
+  try {
+    if (IDX_TOPIC.toLowerCase() !== IDX_TOPIC_BSCSCAN) console.log('⚠️ indexer: topic event beda dari BscScan, cek nama/parameter event!');
+    const provider = await pcGetProvider();
+    if (!provider) { console.log('⚠️ indexer: semua RPC gagal, coba lagi menit depan (data lama aman).'); return; }
+    const head = (await provider.getBlockNumber()) - IDX_SAFE_BLOCKS;
+    let from = (idxState.lastBlock ? idxState.lastBlock + 1 : IDX_START_BLOCK);
+    let barus = 0;
+    while (from <= head) {
+      const to = Math.min(from + idxChunk - 1, head);
+      let logs;
+      try {
+        logs = await Promise.race([
+          provider.getLogs({ address: MS_MASTER_CA, topics: [IDX_TOPIC], fromBlock: from, toBlock: to }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 20000))
+        ]);
+      } catch(e) {
+        if (idxChunk > 1000) { idxChunk = Math.max(1000, Math.floor(idxChunk / 2)); continue; } // rentang kegedean → kecilkan
+        console.log('⚠️ indexer: gagal baca blok', from, '-', to, '→ lanjut menit depan.');
+        break;
+      }
+      for (const lg of logs) {
+        const user = ('0x' + lg.topics[1].slice(26)).toLowerCase();
+        const upline = ('0x' + lg.topics[2].slice(26)).toLowerCase();
+        if (idxSeen.has(user)) continue;
+        idxSeen.add(user);
+        idxState.edges.push([user, upline]);
+        barus++;
+        if (!pcKnownAddrs.has(user)) pcKnownAddrs.add(user);
+        if (!pcIsFresh(user)) pcQueue.add(user);
+      }
+      idxState.lastBlock = to; // maju hanya setelah rentang ini sukses terbaca
+      from = to + 1;
+      if (idxChunk < 50000) idxChunk = Math.min(50000, idxChunk * 2);
     }
-    frontier = nextFrontier;
-  }
+    if (barus > 0 || (!idxStatus.updatedAt && idxState.edges.length > 0)) { idxRebuildMap(); idxSave(); if (barus > 0) pcSaveKnownAddrs(); }
 
-  downlineMap = freshMap;
-  pcSaveDownlineMap();
-  if (newlyFound > 0) pcSaveKnownAddrs();
-  console.log(`🌳 Tree crawl selesai: ${newlyFound} member baru, total dikenal ${pcKnownAddrs.size}, ${Object.keys(downlineMap).length} node dipetakan, ${pcQueue.size} diantrekan buat dicek.`);
+    // Pengecekan silang: jumlah member yang tercatat harus sama dengan totalMembers() di kontrak.
+    let onChain = null;
+    try {
+      const c = new ethers.Contract(MS_MASTER_CA, MS_ABI, provider);
+      onChain = parseInt((await c.totalMembers()).toString());
+    } catch(e) {}
+    idxStatus = {
+      lastBlock: idxState.lastBlock, head, indexed: idxSeen.size, onChain,
+      lengkap: onChain === null ? null : Math.abs(onChain - idxSeen.size) <= 1,
+      updatedAt: new Date().toISOString()
+    };
+    if (barus > 0 || idxStatus.lengkap === false)
+      console.log(`🗂️ Indexer: +${barus} member baru, tercatat ${idxSeen.size}, di kontrak ${onChain}, blok ${idxState.lastBlock}/${head}${idxStatus.lengkap === false ? ' ⚠️ JUMLAH TIDAK COCOK — cek MASTER_START_BLOCK' : ''}`);
+  } catch(e) {
+    console.log('⚠️ indexer error:', e.message || e);
+  } finally { idxRunning = false; }
 }
-
-setInterval(crawlDownlineTree, PC_CRAWL_INTERVAL_MS);
-crawlDownlineTree(); // langsung mulai begitu servis nyala, gak nunggu ada yang buka halaman
+if (idxState.edges.length > 0) idxRebuildMap(); // kalau belum ada data, jangan kosongkan peta yang ada
+setInterval(idxJalan, IDX_INTERVAL_MS);
+idxJalan();
 
 // Cache 2 detik biar tidak overload disk
 let cache = null;
@@ -546,6 +593,12 @@ const server = http.createServer(async (req, res) => {
 
   // Route: /api/jalur-publik & /api/jalur-akun (data Jalur Pembuka, dibaca VPS)
   try { if (require('./jalur-feed').handle(req, res)) return; } catch (e) { console.log('[jalur-feed] error:', e.message); }
+
+  // Route: /api/index-status — kesehatan pencatat (buat dicek manual)
+  if (req.method === 'GET' && req.url.startsWith('/api/index-status')) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify(idxStatus));
+  }
 
   // Route: /api/member-stats
   if (req.method === 'GET' && req.url.startsWith('/api/member-stats')) {
