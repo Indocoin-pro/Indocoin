@@ -26,8 +26,8 @@ const BOTS = ['arbibot', 'venus', 'triangular', 'stablecoin', 'aave', 'v2v3'];
 const MS_CACHE_FILE  = path.join(__dirname, 'member-stats-cache.json');
 const MS_REFRESH_MS  = 3 * 60 * 1000; // 3 menit — member baru boleh telat muncul, gapapa
 const MS_MASTER_CA   = "0xde257f4C4fe50A650E7D7771ebe43a842CBE35D9";
-const MS_BASE_MEMBER = 75;
-const MS_BASE_STAKER = 17;
+const MS_BASE_MEMBER = 200;
+const MS_BASE_STAKER = 20;
 const MS_RPC_LIST = [
   ...(process.env.RPC_URL ? [process.env.RPC_URL] : []), // RPC pribadi (kunci diisi lewat lingkungan PM2, bukan di file)
   "https://bsc-dataseed1.binance.org/",
