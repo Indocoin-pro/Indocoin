@@ -985,6 +985,20 @@ async function muatRiwayatTransaksi(prov){
   return poolTxHitung();
 }
 
+// Angka transaksi dari server (VPS mencatat dari event kontrak): instan di perangkat mana pun.
+// Kalau server tidak menjawab, halaman kembali ke cara lama (memindai blockchain sendiri).
+async function ambilTxDariServer(){
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 5000);
+  try{
+    const r = await fetch(API_BASE + '/api/tx-stats', { cache: 'no-store', signal: ctl.signal });
+    if(!r.ok) throw new Error('server ' + r.status);
+    const d = await r.json();
+    if(typeof d.jumlah !== 'number' || typeof d.totalUsd !== 'number') throw new Error('format tidak dikenal');
+    return { jumlah: d.jumlah, totalUsd: d.totalUsd };
+  } finally { clearTimeout(t); }
+}
+
 let poolTxJalan = false;
 let poolTxAwal = true;
 async function fetchPoolStats(){
@@ -1006,6 +1020,14 @@ async function fetchPoolStats(){
       $('stat-tx-total').textContent = fmt(t0.totalUsd);
     }
   }
+
+  // 1b) Angka transaksi dari server, dijalankan bersamaan dengan pembacaan kontrak di bawah
+  const txServer = ambilTxDariServer().catch(e => { console.warn('Angka transaksi dari server gagal, pakai cara lama:', e); return null; });
+  const tampilTx = (tx) => {
+    $('stat-tx-jumlah').textContent = tx.jumlah.toLocaleString('id-ID');
+    $('stat-tx-total').textContent = fmt(tx.totalUsd);
+    $('stat-tx-total-rp').textContent = rpDari(tx.totalUsd);
+  };
 
   try{
     const prov = new ethers.JsonRpcProvider('https://bsc.publicnode.com');
@@ -1033,8 +1055,11 @@ async function fetchPoolStats(){
       $('stat-buyback-terpakai-rp').textContent = rpDari(0);
     }
 
-    // 3) Riwayat transaksi: di belakang layar, hanya blok baru yang dibaca
-    if(!poolTxJalan){
+    // 3) Riwayat transaksi: utamakan angka dari server; cara lama (pindai blockchain) hanya cadangan
+    const txDariServer = await txServer;
+    if(txDariServer){
+      tampilTx(txDariServer);
+    }else if(!poolTxJalan){
       poolTxJalan = true;
       muatRiwayatTransaksi(prov).then(tx => {
         $('stat-tx-jumlah').textContent = tx.jumlah.toLocaleString('id-ID');
@@ -1046,9 +1071,11 @@ async function fetchPoolStats(){
       }).finally(() => { poolTxJalan = false; });
     }
     // Rupiah untuk volume dari simpanan
-    if(POOL_TX.terakhir !== null) $('stat-tx-total-rp').textContent = rpDari(poolTxHitung().totalUsd);
+    if(!txDariServer && POOL_TX.terakhir !== null) $('stat-tx-total-rp').textContent = rpDari(poolTxHitung().totalUsd);
   }catch(err){
     console.error('Gagal baca kartu transparansi dari kontrak:', err);
+    // Pembacaan kontrak gagal, tapi angka transaksi dari server tidak butuh RPC publik
+    try{ const tx = await txServer; if(tx) tampilTx(tx); }catch(e){}
     ['stat-buyback-menunggu','stat-buyback-terpakai','stat-tx-jumlah','stat-tx-total'].forEach(id => { if($(id).textContent === '...') $(id).textContent = '—'; });
   }
 }

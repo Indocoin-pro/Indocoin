@@ -19,6 +19,7 @@ const digiflazz = require('./digiflazz');
 const settle = require('./settle');
 const blockchain = require('./blockchain');
 const topup = require('./topup');
+const txstats = require('./txstats');
 const { encodeProductCode } = blockchain;
 
 const app = express();
@@ -517,6 +518,18 @@ app.get('/api/catalog', (req, res) => {
     console.error('[server.js] Error /api/catalog:', err);
     res.status(500).json({ error: 'Gagal mengambil katalog' });
   }
+});
+
+/**
+ * GET /api/tx-stats
+ * Angka kartu "Produk Terjual" & "Volume Transaksi" di ppob.html. Dicatat server dari
+ * event kontrak (lihat txstats.js), jadi halaman tidak perlu memindai blockchain sendiri.
+ */
+app.get('/api/tx-stats', (req, res) => {
+  const d = txstats.ambil();
+  if (!d) return res.status(503).json({ error: 'Belum siap' });
+  res.set('Cache-Control', 'no-store');
+  res.json(d);
 });
 
 /**
@@ -1121,5 +1134,6 @@ app.get('/health', (req, res) => res.json({ status: 'ok', priceSigner: pricing.p
 const PORT = process.env.PORT || 3001;
 app.listen(PORT, () => {
   console.log(`[server.js] API berjalan di port ${PORT}`);
+  txstats.mulai();
   console.log(`[server.js] Price Signer address: ${pricing.priceSignerAddress}`);
 });
