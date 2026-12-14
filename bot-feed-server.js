@@ -316,6 +316,7 @@ let idxSeen = new Set(idxState.edges.map(e => e[0]));
 let idxStatus = { lastBlock: idxState.lastBlock, head: 0, indexed: idxSeen.size, onChain: null, lengkap: null, updatedAt: null };
 let idxRunning = false;
 let idxChunk = 20000;
+let idxMax = 50000;   // batas rentang yang terbukti diterima RPC (turun otomatis kalau ditolak)
 
 function idxRebuildMap() {
   const m = {};
@@ -345,7 +346,7 @@ async function idxJalan() {
     if (!provider) { console.log('⚠️ indexer: semua RPC gagal, coba lagi menit depan (data lama aman).'); return; }
     const head = (await provider.getBlockNumber()) - IDX_SAFE_BLOCKS;
     let from = (idxState.lastBlock ? idxState.lastBlock + 1 : IDX_START_BLOCK);
-    let barus = 0;
+    let barus = 0, chunkKe = 0;
     while (from <= head) {
       const to = Math.min(from + idxChunk - 1, head);
       let logs;
@@ -355,7 +356,7 @@ async function idxJalan() {
           new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 20000))
         ]);
       } catch(e) {
-        if (idxChunk > 1000) { idxChunk = Math.max(1000, Math.floor(idxChunk / 2)); continue; } // rentang kegedean → kecilkan
+        if (idxChunk > 1000) { idxChunk = Math.max(1000, Math.floor(idxChunk / 2)); idxMax = idxChunk; continue; } // rentang kegedean → kecilkan
         console.log('⚠️ indexer: gagal baca blok', from, '-', to, '→ lanjut menit depan.');
         break;
       }
@@ -371,7 +372,13 @@ async function idxJalan() {
       }
       idxState.lastBlock = to; // maju hanya setelah rentang ini sukses terbaca
       from = to + 1;
-      if (idxChunk < 50000) idxChunk = Math.min(50000, idxChunk * 2);
+      if (idxChunk < idxMax) idxChunk = Math.min(idxMax, idxChunk * 2);
+      // Laporan & simpan berkala, supaya bacaan awal yang panjang kelihatan progresnya dan tidak mulai dari nol kalau server restart.
+      idxStatus = { ...idxStatus, lastBlock: idxState.lastBlock, head, indexed: idxSeen.size };
+      if (++chunkKe % 25 === 0) {
+        idxRebuildMap(); idxSave(); pcSaveKnownAddrs();
+        console.log(`🗂️ Indexer: membaca... blok ${idxState.lastBlock}/${head} (${Math.round((idxState.lastBlock - (IDX_START_BLOCK||0)) * 100 / Math.max(1, head - (IDX_START_BLOCK||0)))}%), tercatat ${idxSeen.size} member.`);
+      }
     }
     if (barus > 0 || (!idxStatus.updatedAt && idxState.edges.length > 0)) { idxRebuildMap(); idxSave(); if (barus > 0) pcSaveKnownAddrs(); }
 
