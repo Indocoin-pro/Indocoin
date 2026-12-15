@@ -506,6 +506,18 @@ async function harian(today) {
 async function langkah(nama, fn) {
   try { await fn(); save(); } catch (e) { log('langkah gagal', nama + ':', detail(e)); }
 }
+
+// ---------- gas: bila BNB keeper habis, berhenti mencoba (tidak menghitung gagal); lanjut otomatis setelah diisi ----------
+const GAS_MIN = ethers.utils.parseEther(process.env.GAS_MIN || '0.0015');
+let gasHabis = false;
+async function gasCukup() {
+  try {
+    const bal = await provider.getBalance(wallet.address); const ok = bal.gte(GAS_MIN);
+    if (!ok && !gasHabis) log('GAS HABIS: keeper menunggu BNB diisi', ethers.utils.formatEther(bal));
+    if (ok && gasHabis) { log('GAS TERISI: kerja dilanjutkan', ethers.utils.formatEther(bal)); S.kreditFlush = 0; }
+    gasHabis = !ok; return ok;
+  } catch (e) { return true; }
+}
 async function siklus() {
   const head = await provider.getBlockNumber();
   await langkah('IKUT', () => aturan.segarkan());
@@ -514,8 +526,11 @@ async function siklus() {
   await langkah('scanPair', () => scanPair(head));
   await langkah('scanAntre', () => scanAntre(head));
   await langkah('cairkan6', () => cairkan6());
+  const gas = await gasCukup();
+  if (gas) {
   await langkah('ulangKredit', () => ulangKredit());
   await langkah('kirimKredit', () => kirimAntrean());
+  }
   if (Date.now() - (S.bnbCek || 0) > 3600e3) {
     S.bnbCek = Date.now();
     try { const bal = await provider.getBalance(wallet.address); if (bal.lt(ethers.utils.parseEther('0.005'))) log('PERINGATAN: BNB keeper rendah', ethers.utils.formatEther(bal)); } catch (e) {}
@@ -524,7 +539,7 @@ async function siklus() {
   const today = wibDay(nowS);
   // jalankan setelah 00:02 WIB
   const detikHariIni = (nowS + 7 * 3600) % 86400;
-  if (detikHariIni >= 120) {
+  if (detikHariIni >= 120 && gas) {
     await langkah('harian', () => harian(today));
     // tenor: susul hari yang terlewat (maks 3 hari ke belakang); ref per hari mencegah kredit ganda
     await langkah('tenor', async () => {

@@ -260,13 +260,25 @@ async function hitungJ2(today) {
   await kirimJ2(today);
 }
 
+
+// ---------- gas: bila BNB keeper habis, berhenti mencoba (tidak menghitung gagal); lanjut otomatis setelah diisi ----------
+const GAS_MIN = ethers.utils.parseEther(process.env.GAS_MIN || '0.0015');
+let gasHabis = false;
+async function gasCukup() {
+  try {
+    const bal = await provider.getBalance(wallet.address); const ok = bal.gte(GAS_MIN);
+    if (!ok && !gasHabis) log('GAS HABIS: keeper menunggu BNB diisi', ethers.utils.formatEther(bal));
+    if (ok && gasHabis) { log('GAS TERISI: kerja dilanjutkan', ethers.utils.formatEther(bal)); }
+    gasHabis = !ok; return ok;
+  } catch (e) { return true; }
+}
 async function siklus() {
   const head = await provider.getBlockNumber();
   let scanOk = false;
   try { await scanSwap(head); save(); scanOk = true; } catch (e) { log('scanSwap gagal:', e.reason || e.message); }
   const nowS = Math.floor(Date.now() / 1000);
   const detik = (nowS + 7 * 3600) % 86400;
-  if (detik >= JAM_HITUNG && scanOk) {      // hitung J2 hanya bila data swap sudah lengkap
+  if (detik >= JAM_HITUNG && scanOk && await gasCukup()) {      // hitung J2 hanya bila data swap sudah lengkap
     const today = wibDay(nowS);
     // susul hari yang terlewat (maks 3 hari ke belakang); ref per hari mencegah kredit ganda
     for (let t = Math.max((S.lastJ2 || 0) + 1, today - 3); t <= today; t++) {
