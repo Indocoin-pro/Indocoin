@@ -342,6 +342,10 @@ app.get('/api/orders/history/:wallet', (req, res) => {
       let statusTampil, bisaRefundManual = false;
       if (r.onchain_status === 'SUCCESS') statusTampil = 'Berhasil';
       else if (r.onchain_status === 'REFUNDED') statusTampil = 'Direfund';
+      // Digiflazz SUDAH Sukses (produk terkirim) tapi laporan ke kontrak belum
+      // tercatat (mis. gas operator habis, listener masih mencoba ulang):
+      // tampilkan Berhasil supaya sesuai kenyataan. Laporan on-chain tetap jalan.
+      else if (r.digiflazz_status === 'Sukses') statusTampil = 'Berhasil';
       else if (r.digiflazz_status === 'GAGAL_KIRIM') {
         statusTampil = 'Gagal Terkirim';
         bisaRefundManual = true;
