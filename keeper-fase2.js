@@ -18,7 +18,10 @@ const fs = require('fs');
 try { require('dotenv').config({ path: (process.env.KEEPER_DIR || process.cwd()) + '/.env' }); } catch (e) {}
 const { ethers } = require('ethers');
 
-const RPCS = [process.env.RPC_URL, 'https://bsc-dataseed1.binance.org', 'https://bsc-dataseed.bnbchain.org', 'https://bsc-dataseed1.defibit.io', 'https://bsc-rpc.publicnode.com'].filter(Boolean);
+// RPC gratis dipakai LEBIH DULU; Alchemy (RPC_URL) hanya cadangan terakhir, supaya tagihan/kuota Alchemy tidak bisa melumpuhkan keeper.
+// Bila ingin Alchemy didahulukan lagi, isi RPC_DULU=alchemy di .env.
+const RPC_GRATIS = ['https://bsc-dataseed1.binance.org', 'https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.bnbchain.org', 'https://bsc-dataseed1.defibit.io', 'https://bsc-dataseed2.binance.org', 'https://binance.llamarpc.com'];
+const RPCS = (process.env.RPC_DULU === 'alchemy' ? [process.env.RPC_URL, ...RPC_GRATIS] : [...RPC_GRATIS, process.env.RPC_URL]).filter(Boolean);
 const JALUR = '0x293ae0d56583D2acd7dca4a62c0DF84923c259d6';
 const PAIR = '0x4dC1211BD4b2C72adE9328Fc3E2459C7be0784b1';
 const NEW = '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41';
@@ -60,10 +63,10 @@ const provider = new ethers.providers.FallbackProvider(
 const wallet = new ethers.Wallet(process.env.KEEPER_PK, provider);
 const jalur = new ethers.Contract(JALUR, ABI_JALUR, wallet);
 // pembacaan langsung (tanpa FallbackProvider) untuk cek ref; lempar error bila 3x gagal
-const jalurBaca = new ethers.Contract(JALUR, ABI_JALUR, new ethers.providers.StaticJsonRpcProvider(process.env.RPC_URL || RPCS[0], 56));
+const jalurBacaDaftar = RPCS.slice(0, 5).map((u) => new ethers.Contract(JALUR, ABI_JALUR, new ethers.providers.StaticJsonRpcProvider(u, 56)));
 async function refPakai(ref) {
   let err;
-  for (let k = 0; k < 3; k++) { try { return await jalurBaca.refDipakai(ref); } catch (e) { err = e; await new Promise((r) => setTimeout(r, 500)); } }
+  for (let k = 0; k < 5; k++) { try { return await jalurBacaDaftar[k % jalurBacaDaftar.length].refDipakai(ref); } catch (e) { err = e; await new Promise((r) => setTimeout(r, 300)); } }
   throw err;
 }
 const pair = new ethers.Contract(PAIR, ABI_PAIR, provider);
