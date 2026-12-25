@@ -195,6 +195,7 @@ const ABI_ERC20 = ['function balanceOf(address) view returns (uint256)','functio
 
 const NAMA = {1:'Jalur Stake Tim',2:'Jalur Harga Naik',3:'Jalur Stake Sendiri',4:'Jalur Layanan',5:'Jalur Tukar Langsung',6:'Jalur Beli INDC',7:'Jalur Likuiditas',8:'Jalur Suplai Flex',9:'Jalur Jual di Bazar',10:'Jalur Tukar Cepat',11:'Jalur Tukar Santai'};
 const TUKAR = [5,10,11];
+const T = (j) => { j = Number(j); return j > 4 ? j - 1 : j; };   // nomor yang tampil: Jalur 4 (Layanan) dicabut, nomor setelahnya dirapatkan; nomor di kontrak/keeper tidak berubah
 
 // ---- bantu: angka tanpa ethers (supaya tampilan tetap jalan) ----
 const TEN = (n) => 10n ** BigInt(n);
@@ -264,25 +265,25 @@ function buat(listId, defs) {
 }
 function susun() {
   state.fields = [];
-  buat('paramList', PARAM.filter(([j, k]) => k !== 'batasRp').map(([j, k, u, l]) => ({
-    grp: `${j}. ${NAMA[j]}`, label: l, unit: u,
+  buat('paramList', PARAM.filter(([j, k]) => k !== 'batasRp' && j !== 4).map(([j, k, u, l]) => ({
+    grp: `${T(j)}. ${NAMA[j]}`, label: l, unit: u,
     get: async () => { const raw = BigInt((await rc.param(j, key32(k))).toString()); return u === 'pct' ? raw : raw; },
     set: (raw) => wc.setParam(j, key32(k), raw), bps: u === 'pct', demo: DEMO_PARAM[j + k], def: k === 'batasRp' ? BATAS_RP_DEF[j] : DEF[j + k] })));
-  buat('harianList', Object.keys(NAMA).map((j) => ({
-    label: `${j}. ${NAMA[j]}`, unit: 'indc',
+  buat('harianList', Object.keys(NAMA).filter((j) => j !== '4').map((j) => ({
+    label: `${T(j)}. ${NAMA[j]}`, unit: 'indc',
     get: async () => BigInt((await rc.maxHarian(j)).toString()), set: (raw) => wc.setMaxHarian(j, raw), demo: 0n, nol: 'tanpa batas (0)' })));
-  buat('akunList', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((j) => (BATAS_RP_DEF[j]
-    ? { label: `${j}. ${NAMA[j]} (rupiah)`, unit: 'rp', def: BATAS_RP_DEF[j], lp: j === 7,
+  buat('akunList', [1, 2, 3, 5, 6, 7, 8, 9, 10, 11].map((j) => (BATAS_RP_DEF[j]
+    ? { label: `${T(j)}. ${NAMA[j]} (rupiah)`, unit: 'rp', def: BATAS_RP_DEF[j], lp: j === 7,
         get: async () => BigInt((await rc.param(j, key32('batasRp'))).toString()), set: (raw) => wc.setParam(j, key32('batasRp'), raw), demo: DEMO_PARAM[j + 'batasRp'] }
-    : { label: `${j}. ${NAMA[j]}`, unit: 'indc', nol: 'tanpa batas (0)',
+    : { label: `${T(j)}. ${NAMA[j]}`, unit: 'indc', nol: 'tanpa batas (0)',
         get: async () => BigInt((await rc.param(j, key32('batasAkun'))).toString()), set: (raw) => wc.setParam(j, key32('batasAkun'), raw), demo: 0n })));
   const tk = [];
   TUKAR.forEach((j) => {
-    tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Kuota orang per hari', unit: 'int', get: async () => BigInt((await rc.maxSlot(j)).toString()), set: (r) => wc.setMaxSlot(j, r), demo: 20n, def: j === 5 ? undefined : 15n });
-    tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Maks. INDC baru per orang', unit: 'indc', get: async () => BigInt((await rc.maxPerOrang(j)).toString()), set: (r) => wc.setMaxPerOrang(j, r), demo: 50n * TEN(18), nol: 'tanpa batas (0)' });
-    tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Jeda ikut lagi (hari)', unit: 'hari', get: async () => BigInt((await rc.jedaHari(j)).toString()), set: (r) => wc.setJeda(j, r), demo: 3n });
-    tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Rasio minimal (lama : 1 baru)', unit: 'rasio', get: async () => BigInt((await rc.rasioMin(j)).toString()), set: (r) => wc.setRasioMin(j, r), demo: 1000000000n });
-    tk.push({ grp: `${j}. ${NAMA[j]}`, label: 'Rasio tetap (0 = tidak dipakai)', unit: 'rasio', get: async () => BigInt((await rc.rasioTetap(j)).toString()), set: (r) => wc.setRasioTetap(j, r), demo: j === 11 ? 1000000000n : 0n, nol: 'tidak dipakai (0)' });
+    tk.push({ grp: `${T(j)}. ${NAMA[j]}`, label: 'Kuota orang per hari', unit: 'int', get: async () => BigInt((await rc.maxSlot(j)).toString()), set: (r) => wc.setMaxSlot(j, r), demo: 20n, def: j === 5 ? undefined : 15n });
+    tk.push({ grp: `${T(j)}. ${NAMA[j]}`, label: 'Maks. INDC baru per orang', unit: 'indc', get: async () => BigInt((await rc.maxPerOrang(j)).toString()), set: (r) => wc.setMaxPerOrang(j, r), demo: 50n * TEN(18), nol: 'tanpa batas (0)' });
+    tk.push({ grp: `${T(j)}. ${NAMA[j]}`, label: 'Jeda ikut lagi (hari)', unit: 'hari', get: async () => BigInt((await rc.jedaHari(j)).toString()), set: (r) => wc.setJeda(j, r), demo: 3n });
+    tk.push({ grp: `${T(j)}. ${NAMA[j]}`, label: 'Rasio minimal (lama : 1 baru)', unit: 'rasio', get: async () => BigInt((await rc.rasioMin(j)).toString()), set: (r) => wc.setRasioMin(j, r), demo: 1000000000n });
+    tk.push({ grp: `${T(j)}. ${NAMA[j]}`, label: 'Rasio tetap (0 = tidak dipakai)', unit: 'rasio', get: async () => BigInt((await rc.rasioTetap(j)).toString()), set: (r) => wc.setRasioTetap(j, r), demo: j === 11 ? 1000000000n : 0n, nol: 'tidak dipakai (0)' });
   });
   buat('tukarList', tk);
   buat('umumList', [
@@ -336,11 +337,12 @@ async function muatStatus() {
 async function muatJalur() {
   const el = document.getElementById('jalurList'); let html = '';
   for (let j = 1; j <= 11; j++) {
+    if (j === 4) continue;   // Jalur Layanan dicabut
     let on = DEMO ? j !== 9 : false;
     if (!DEMO) { try { on = await rc.aktif(j); } catch (e) {} }
     if (j === 2 && !DEMO) { try { on = !(await rc.param(2, key32('tahan'))).gt(0); } catch (e) {} }   // J2: HIDUP/MATI = tahan diam-diam, kontrak tetap aktif
     const ket = j === 9 ? 'menunggu Bazar' : j === 4 ? 'baru layanan PPOB' : '';
-    html += `<div class="row"><div class="n">${j}. ${NAMA[j]}${ket ? `<small>${ket}</small>` : ''}</div><button class="sw ${on ? 'hidup' : 'mati'}" onclick="toggle(${j},${!on})">${on ? 'HIDUP' : 'MATI'}</button></div>`;
+    html += `<div class="row"><div class="n">${T(j)}. ${NAMA[j]}${ket ? `<small>${ket}</small>` : ''}</div><button class="sw ${on ? 'hidup' : 'mati'}" onclick="toggle(${j},${!on})">${on ? 'HIDUP' : 'MATI'}</button></div>`;
   }
   el.innerHTML = html;
 }
@@ -359,7 +361,7 @@ function simpan(id) {
   if (d.unit === 'pct' && !d.bps) raw = parse(s, 2);
   kirim(() => d.set(raw), 'Tersimpan').then(() => { document.getElementById(id + 'i').value = ''; });
 }
-function toggle(j, on) { if (j === 2) { kirim(() => wc.setParam(2, key32('tahan'), on ? 0n : 1n), `Jalur 2 ${on ? 'dihidupkan' : 'dimatikan'}`); return; } kirim(() => wc.setAktif(j, on), `Jalur ${j} ${on ? 'dihidupkan' : 'dimatikan'}`); }
+function toggle(j, on) { if (j === 2) { kirim(() => wc.setParam(2, key32('tahan'), on ? 0n : 1n), `Jalur 2 ${on ? 'dihidupkan' : 'dimatikan'}`); return; } kirim(() => wc.setAktif(j, on), `Jalur ${T(j)} ${on ? 'dihidupkan' : 'dimatikan'}`); }
 function paramBebas() {
   const j = parseInt(document.getElementById('pbJalur').value), k = document.getElementById('pbKunci').value.trim(), v = document.getElementById('pbNilai').value.trim();
   if (!(j >= 1 && j <= 11) || !k || !/^\d+$/.test(v)) { toast('Isi jalur, kunci, dan nilai angka'); return; }
@@ -473,6 +475,7 @@ const KET_MATI = { 9: 'SEGERA', 4: 'SEGERA', 8: 'SEGERA' };
 function mRender() {
   const el = document.getElementById('jalurCards'); let html = '<div class="jd" style="margin:6px 2px 8px;font-size:12px;">Jalur yang tersedia</div><div class="jd" style="margin:0 2px 10px;font-size:12px;">Angka di setiap jalur adalah patokan dan dapat disesuaikan.</div>';
   for (let j = 1; j <= 11; j++) {
+    if (j === 4) continue;   // Jalur Layanan dicabut
     const on = !!M.aktif[j] && !SEGERA.includes(j);
     const tahu = M.aktif[j] !== undefined || SEGERA.includes(j);   // status belum terbaca = jangan tampilkan NONAKTIF
     let aksi = '';
@@ -505,7 +508,7 @@ function mRender() {
       else pilIkut = `<button class="ik off" onclick="mIkut(${j})">IKUT</button>`;
       if (!(me && st.s === 'aktif')) sembunyiBdg = true;   // belum ikut: tidak ada label AKTIF
     }
-    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}${infoIkut}</div><div class="hdr">${(sembunyiBdg || !tahu) ? '' : `<span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>`}${pilIkut}</div></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
+    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${T(j)}</small>${NAMA[j]}${infoIkut}</div><div class="hdr">${(sembunyiBdg || !tahu) ? '' : `<span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>`}${pilIkut}</div></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
   }
   el.innerHTML = html;
 }
@@ -687,9 +690,9 @@ function mIkut(j) {
     const asli = tx.wait.bind(tx);
     tx.wait = async () => { const rc = await asli(); M.rwLokal = M.rwLokal || {}; M.rwLokal[j] = Math.floor(Date.now() / 1000); return rc; };   // dicatat hanya bila transaksi berhasil
     return tx;
-  }, 'Anda sudah ikut Jalur ' + j);
+  }, 'Anda sudah ikut Jalur ' + T(j));
 }
-function mKeluar(j) { if (confirm('Keluar dari jalur ini? Jalur tidak lagi berlaku untuk Anda sampai Anda ikut lagi.')) mKirim(() => wi.keluarJalur(j), 'Anda keluar dari Jalur ' + j); }
+function mKeluar(j) { if (confirm('Keluar dari jalur ini? Jalur tidak lagi berlaku untuk Anda sampai Anda ikut lagi.')) mKirim(() => wi.keluarJalur(j), 'Anda keluar dari Jalur ' + T(j)); }
 function mBatal(j) { mKirim(() => wc.batalAntre(j, M.antri[j]), 'Antrean dibatalkan'); }
 function mKlaim() { mKirim(() => wc.klaim(), 'INDC masuk ke wallet'); }
 function mSetorLP() { const v = mAngka('lpJml', 18); if (v == null) return; { const b = sisaLP(); if (b != null && v > b) { cekBatasLP(document.getElementById('lpJml')); toast('Melebihi batas setoran'); return; } } mKirim(async () => { await mIzin(PAIR_ADDR, v); toast('Langkah 2: setor LP...', 30000); return wc.setorLP(v); }, 'LP tersetor'); }
