@@ -63,6 +63,19 @@ module.exports = function buatAturan({ provider, logProvider, jalur, stateFile, 
     if (prev && prev.on) { prev.akhir = Math.min(t, prev.mulai + MASA); prev.on = false; }
   }
 
+  const MC = '0xcA11bde05977b3631167028862bE2a173976CA11';
+  const mcI = new ethers.utils.Interface(['function aggregate3(tuple(address target,bool allowFailure,bytes callData)[] calls) payable returns (tuple(bool success,bytes returnData)[] returnData)']);
+  async function multiIkut(pairs) {   // ikut(j,u) untuk banyak akun lewat Multicall3, 150 akun per panggilan
+    const out = [];
+    for (let i = 0; i < pairs.length; i += 150) {
+      const part = pairs.slice(i, i + 150);
+      const data = mcI.encodeFunctionData('aggregate3', [part.map(([j, u]) => ({ target: IKUT, allowFailure: true, callData: ikutC.interface.encodeFunctionData('ikut', [j, u]) }))]);
+      const raw = await provider.call({ to: MC, data });
+      const res = mcI.decodeFunctionResult('aggregate3', raw)[0];
+      res.forEach((r) => { let v = null; if (r.success) { try { v = !!ikutC.interface.decodeFunctionResult('ikut', r.returnData)[0]; } catch (e) {} } out.push(v); });
+    }
+    return out;
+  }
   // Baca event baru dan cocokkan daftar peserta. Dipanggil tiap siklus oleh keeper fase 1.
   async function segarkan() {
     if (bacaSaja) { muat(); return; }
@@ -95,16 +108,20 @@ module.exports = function buatAturan({ provider, logProvider, jalur, stateFile, 
     const now = sekarang();
     if (now - S.cocok >= SELANG_COCOK) {
       try {
+        const pasang = [];
         for (const j of JALUR_IKUT) {
           const n = (await ikutC.jumlah(j)).toNumber();
           const dft = S.daftar[j] || (S.daftar[j] = []);
           for (let i = dft.length; i < n; i++) dft.push(await ikutC.daftar(j, i));
-          for (const u of dft) {
-            const on = await ikutC.ikut(j, u); const r = S.rec[kunci(j, u)];
-            if (on && !(r && r.on)) masuk(j, u, now);
-            else if (!on && r && r.on) keluar(j, u, now);
-          }
+          for (const u of dft) pasang.push([j, u]);
         }
+        const hasil = await multiIkut(pasang);   // satu panggilan untuk banyak akun (hemat RPC)
+        pasang.forEach(([j, u], k) => {
+          const on = hasil[k]; if (on === null || on === undefined) return;
+          const r = S.rec[kunci(j, u)];
+          if (on && !(r && r.on)) masuk(j, u, now);
+          else if (!on && r && r.on) keluar(j, u, now);
+        });
         S.cocok = now;
       } catch (e) { log('IKUT: pencocokan daftar gagal (' + (e.reason || e.message) + ')'); }
     }
