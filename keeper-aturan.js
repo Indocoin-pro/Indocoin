@@ -112,7 +112,14 @@ module.exports = function buatAturan({ provider, logProvider, jalur, stateFile, 
         for (const j of JALUR_IKUT) {
           const n = (await ikutC.jumlah(j)).toNumber();
           const dft = S.daftar[j] || (S.daftar[j] = []);
-          for (let i = dft.length; i < n; i++) dft.push(await ikutC.daftar(j, i));
+          while (dft.length < n) {   // ambil alamat peserta per 150 lewat Multicall3, progres disimpan tiap paket
+            const dari = dft.length, sampai = Math.min(n, dari + 150), ids = [];
+            for (let i = dari; i < sampai; i++) ids.push(i);
+            const raw = await provider.call({ to: MC, data: mcI.encodeFunctionData('aggregate3', [ids.map((i) => ({ target: IKUT, allowFailure: false, callData: ikutC.interface.encodeFunctionData('daftar', [j, i]) }))]) });
+            const res = mcI.decodeFunctionResult('aggregate3', raw)[0];
+            res.forEach((r) => dft.push(ikutC.interface.decodeFunctionResult('daftar', r.returnData)[0]));
+            simpan();
+          }
           for (const u of dft) pasang.push([j, u]);
         }
         const hasil = await multiIkut(pasang);   // satu panggilan untuk banyak akun (hemat RPC)
