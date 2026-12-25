@@ -79,7 +79,9 @@ module.exports = function buatAturan({ provider, logProvider, jalur, stateFile, 
   // Baca event baru dan cocokkan daftar peserta. Dipanggil tiap siklus oleh keeper fase 1.
   async function segarkan() {
     if (bacaSaja) { muat(); return; }
+    log('IKUT: mulai');
     const head = await provider.getBlockNumber();
+    log('IKUT: blok ' + head);
     if (!S.last) S.last = head;                       // mulai mencatat dari sekarang
     const from = Math.max(S.last + 1, head - MAKS_MUNDUR);
     let jumlahEvent = 0;
@@ -102,6 +104,7 @@ module.exports = function buatAturan({ provider, logProvider, jalur, stateFile, 
         jumlahEvent++;
       }
       S.last = head;
+    log('IKUT: event selesai');
     } catch (e) { log('IKUT: baca event gagal (' + (e.reason || e.message) + '), dicoba lagi siklus berikut'); }
 
     // pencocokan daftar peserta dengan kontrak (tiap 5 menit)
@@ -122,7 +125,9 @@ module.exports = function buatAturan({ provider, logProvider, jalur, stateFile, 
           }
           for (const u of dft) pasang.push([j, u]);
         }
-        const hasil = await multiIkut(pasang);   // satu panggilan untuk banyak akun (hemat RPC)
+        log('IKUT: daftar siap ' + pasang.length);
+        const hasil = await multiIkut(pasang);
+        log('IKUT: multiIkut selesai');   // satu panggilan untuk banyak akun (hemat RPC)
         pasang.forEach(([j, u], k) => {
           const on = hasil[k]; if (on === null || on === undefined) return;
           const r = S.rec[kunci(j, u)];
