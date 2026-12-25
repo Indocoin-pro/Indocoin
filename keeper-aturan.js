@@ -91,8 +91,11 @@ module.exports = function buatAturan({ provider, logProvider, jalur, stateFile, 
       let size = Number(process.env.CHUNK_MAX || 2000); let f = from;
       while (f <= head) {
         const to = Math.min(f + size - 1, head);
-        try { logs.push(...await (logProvider || provider).getLogs({ address: IKUT, fromBlock: f, toBlock: to, topics: [[T_IKUT, T_KELUAR]] })); f = to + 1; }
-        catch (e) { if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
+        try {
+          log('IKUT: getLogs ' + f + '-' + to);
+          logs.push(...await Promise.race([(logProvider || provider).getLogs({ address: IKUT, fromBlock: f, toBlock: to, topics: [[T_IKUT, T_KELUAR]] }), new Promise((_, rej) => setTimeout(() => rej(new Error('getLogs lewat 20 detik')), 20000))])); f = to + 1;
+        }
+        catch (e) { log('IKUT: getLogs gagal (' + String(e.reason || e.message).slice(0, 80) + ') ukuran ' + size); if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
       }
       logs.sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
       for (const l of logs) {
