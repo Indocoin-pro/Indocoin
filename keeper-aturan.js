@@ -35,7 +35,7 @@ const iface = new ethers.utils.Interface(ABI);
 const T_IKUT = iface.getEventTopic('Ikut');
 const T_KELUAR = iface.getEventTopic('Keluar');
 
-module.exports = function buatAturan({ provider, jalur, stateFile, log, bacaSaja }) {
+module.exports = function buatAturan({ provider, logProvider, jalur, stateFile, log, bacaSaja }) {
   const ikutC = new ethers.Contract(IKUT, ABI, provider);
   let S = { last: 0, cocok: 0, rec: {}, daftar: {} };
   let mtime = 0;
@@ -76,7 +76,7 @@ module.exports = function buatAturan({ provider, jalur, stateFile, log, bacaSaja
       let size = Number(process.env.CHUNK_MAX || 2000); let f = from;
       while (f <= head) {
         const to = Math.min(f + size - 1, head);
-        try { logs.push(...await provider.getLogs({ address: IKUT, fromBlock: f, toBlock: to, topics: [[T_IKUT, T_KELUAR]] })); f = to + 1; }
+        try { logs.push(...await (logProvider || provider).getLogs({ address: IKUT, fromBlock: f, toBlock: to, topics: [[T_IKUT, T_KELUAR]] })); f = to + 1; }
         catch (e) { if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
       }
       logs.sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);

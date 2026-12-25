@@ -65,6 +65,8 @@ if (!process.env.KEEPER_PK) { console.error('KEEPER_PK belum diisi'); process.ex
 const provider = new ethers.providers.FallbackProvider(
   RPCS.map((u, i) => ({ provider: new ethers.providers.StaticJsonRpcProvider(u, 56), priority: i + 1, weight: 1, stallTimeout: 1500 })), 1);
 const wallet = new ethers.Wallet(process.env.KEEPER_PK, provider);
+// getLogs hanya bisa lewat Alchemy (RPC gratis menolak getLogs); semua bacaan lain tetap lewat RPC gratis supaya hemat CU
+const providerLog = process.env.RPC_URL ? new ethers.providers.StaticJsonRpcProvider(process.env.RPC_URL, 56) : provider;
 const jalur = new ethers.Contract(JALUR, ABI_JALUR, wallet);
 // pembacaan langsung (tanpa FallbackProvider) untuk cek ref; lempar error bila 3x gagal
 const jalurBacaDaftar = RPCS.slice(0, 5).map((u) => new ethers.Contract(JALUR, ABI_JALUR, new ethers.providers.StaticJsonRpcProvider(u, 56)));
@@ -76,7 +78,7 @@ async function refPakai(ref) {
 const pair = new ethers.Contract(PAIR, ABI_PAIR, provider);
 const ikutC = new ethers.Contract(IKUT, ABI_IKUT, provider);
 // aturan IKUT: masa 7 hari, jeda 24 jam, saldo vesting minimal 500 INDC (lihat keeper-aturan.js)
-const aturan = require('./keeper-aturan.js')({ provider, jalur, stateFile: process.env.STATE_IKUT || './ikut-state.json', log, bacaSaja: true });
+const aturan = require('./keeper-aturan.js')({ provider, logProvider: providerLog, jalur, stateFile: process.env.STATE_IKUT || './ikut-state.json', log, bacaSaja: true });
 
 // ---------- state ----------
 let S = { lastPair: 0, net: {}, lastJ2: 0, j2Plan: null };
@@ -89,7 +91,7 @@ async function logsChunked(contract, filter, from, to) {
   if (to - from > 5000) log('menyusul', to - from + 1, 'blok untuk', (filter && filter.address) || 'event');
   while (f <= to) {
     const t = Math.min(f + size - 1, to);
-    try { out.push(...await Promise.race([contract.queryFilter(filter, f, t), new Promise((_, rej) => setTimeout(() => rej(new Error('getLogs lambat')), RPC_MS))])); f = t + 1; }
+    try { out.push(...await Promise.race([contract.connect(providerLog).queryFilter(filter, f, t), new Promise((_, rej) => setTimeout(() => rej(new Error('getLogs lambat')), RPC_MS))])); f = t + 1; }
     catch (e) { if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
   }
   return out;
