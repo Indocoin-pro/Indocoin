@@ -73,8 +73,7 @@ input:focus{border-color:var(--blue);}
 .ik.off{background:#eef1f5;color:#64748b;}
 .ikinfo{display:block;font-size:10px;font-weight:600;color:var(--muted);margin-top:3px;letter-spacing:0;}
 .bdg{font-size:9px;font-weight:800;padding:4px 10px;border-radius:20px;white-space:nowrap;}
-.bdg.h{background:rgba(22,163,74,.1);color:var(--green);} .bdg.m{background:#f1f5f9;color:var(--muted);} .bdg.x{background:#fdecea;color:#b71c1c;} .bdg.w{background:#fff4e0;color:#8a5a00;}
-.mnote{display:block;margin:8px 0 2px;padding:8px 10px;border-radius:10px;font-size:12px;font-weight:700;line-height:1.4;} .mnote.x{background:#fdecea;border:1.5px solid #e53935;color:#b71c1c;} .mnote.w{background:#fff4e0;border:1.5px solid #f2a100;color:#8a5a00;}
+.bdg.h{background:rgba(22,163,74,.1);color:var(--green);} .bdg.m{background:#f1f5f9;color:var(--muted);}
 .jc .ds{font-size:11px;line-height:1.7;color:#334155;margin-top:8px;}
 .jc .ac{margin-top:10px;padding-top:10px;border-top:.5px dashed var(--border);}
 .jc .ac .info{font-size:10px;color:var(--muted);line-height:1.6;margin-bottom:6px;}
@@ -494,22 +493,19 @@ function mRender() {
         <div class="mini"><input id="lpJml" type="number" inputmode="decimal" placeholder="${sisaLP() != null ? 'Maksimal ' + fmt(sisaLP(), 18, 4) + ' LP' : 'jumlah LP'}" oninput="cekBatasLP(this)"><button class="g" onclick="mMaks('lpJml',true)">MAKS</button><button onclick="mSetorLP()">SETOR</button></div>
         <div id="warn7" style="display:none;margin-top:6px;padding:8px 10px;border-radius:10px;background:#fdecea;border:1.5px solid #e53935;color:#b71c1c;font-size:12px;font-weight:700;line-height:1.4;"></div>${pos}</div>`;
     }
-    let infoIkut = '', pilIkut = '', sembunyiBdg = false, bdgMasa = '', noteMasa = '';
+    let infoIkut = '', pilIkut = '', sembunyiBdg = false;
     if (IKUT_JALUR.includes(j) && on) {
       const tot = M.tot[j] || 0, u = M.urut[j] || 0, st = mStatusIkut(j);
       const slot = j === 2 ? Number(M.p['2slot'] || 100n) : 0;
       const jam = (t) => { const d = t - Math.floor(Date.now() / 1000); return d >= 3600 ? Math.ceil(d / 3600) + ' jam' : Math.max(1, Math.ceil(d / 60)) + ' menit'; };
       const hari = (t) => { const d = t - Math.floor(Date.now() / 1000); return d >= 86400 ? Math.ceil(d / 86400) + ' hari' : jam(t); };
-      infoIkut = `<div class="ikinfo">${tot} ikut` + (slot ? ` · slot ${Math.min(tot, slot)}/${slot}` : '') + (me && st.s === 'aktif' ? ` · Anda ke-${u}${slot && u > slot ? ' (di luar slot)' : ''}` : '') + (me && st.s === 'aktif' && st.sampai ? ` · sisa ${hari(st.sampai)}` : '') + (me && st.s === 'tunggu' ? ` · masa ikut selesai, bisa ikut lagi dalam ${jam(st.buka)}` : '') + (me && st.s === 'saldo' ? ' · saldo vesting minimal 500 INDC' : '') + `</div>`;
-      const hampir = me && st.s === 'aktif' && st.sampai && st.sampai - Math.floor(Date.now() / 1000) < 86400, habis = me && st.s === 'belum' && M.ikut[j];
-      if (habis) { bdgMasa = '<span class="bdg x">MASA HABIS</span>'; noteMasa = '<div class="mnote x">Masa ikut Anda sudah berakhir. Stake baru tidak dihitung lagi. Tekan IKUT untuk mulai 7 hari yang baru (2 konfirmasi wallet).</div>'; }
-      else if (hampir) { bdgMasa = '<span class="bdg w">HAMPIR HABIS</span>'; noteMasa = '<div class="mnote w">Masa ikut hampir berakhir (' + jam(st.sampai) + ' lagi). Setelah itu tidak ada tambahan sampai Anda ikut lagi.</div>'; }
+      infoIkut = `<div class="ikinfo">${tot} ikut` + (slot ? ` · slot ${Math.min(tot, slot)}/${slot}` : '') + (me && st.s === 'aktif' ? ` · Anda ke-${u}${slot && u > slot ? ' (di luar slot)' : ''}` : '') + (me && st.s === 'aktif' && st.sampai ? ` · sisa ${hari(st.sampai)}` : '') + (me && st.s === 'tunggu' ? ` · masa ikut selesai, bisa ikut lagi dalam ${jam(st.buka)}` : '') + (me && st.s === 'saldo' ? ' · saldo vesting minimal 500 INDC' : '') + (me && st.s === 'aktif' && st.sampai && st.sampai - Math.floor(Date.now() / 1000) < 86400 ? ' · hampir habis, setelah itu tidak ada tambahan sampai ikut lagi' : '') + (me && st.s === 'belum' && M.ikut[j] ? ' · <span style="color:#d32f2f;font-weight:800;">masa ikut habis, stake baru tidak dihitung. Tekan IKUT untuk mulai 7 hari yang baru</span>' : '') + `</div>`;
       if (me && st.s === 'aktif') pilIkut = `<button class="ik off" onclick="mKeluar(${j})">BATAL IKUT</button>`;
       else if (me && (st.s === 'tunggu' || st.s === 'saldo')) pilIkut = `<button class="ik off" disabled style="opacity:.5">IKUT</button>`;
       else pilIkut = `<button class="ik off" onclick="mIkut(${j})">IKUT</button>`;
       if (!(me && st.s === 'aktif')) sembunyiBdg = true;   // belum ikut: tidak ada label AKTIF
     }
-    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}${infoIkut}</div><div class="hdr">${bdgMasa || ((sembunyiBdg || !tahu) ? '' : `<span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>`)}${pilIkut}</div></div>${noteMasa}<div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
+    html += `<div class="jc"><div class="hd"><div class="nm"><small>JALUR ${j}</small>${NAMA[j]}${infoIkut}</div><div class="hdr">${(sembunyiBdg || !tahu) ? '' : `<span class="bdg ${on ? 'h' : 'm'}">${on ? 'AKTIF' : (KET_MATI[j] || 'NONAKTIF')}</span>`}${pilIkut}</div></div><div class="ds">${DESK[j]()}</div>${on ? aksi : ''}</div>`;
   }
   el.innerHTML = html;
 }
@@ -604,7 +600,8 @@ async function mRiwayatIkut() {
 }
 // Status IKUT yang ditampilkan ke member: aktif | belum | tunggu (jeda 24 jam) | saldo (di bawah minimum)
 function mStatusIkut(j) {
-  const now = Math.floor(Date.now() / 1000), r = (j !== 2 && M.rwV && M.rwV[j]) || M.rw[j];   // data masa ikut dari VPS didahulukan (Jalur 2 tidak berubah)
+  const now = Math.floor(Date.now() / 1000), r0 = (j !== 2 && M.rwV && M.rwV[j]) || M.rw[j], lk = M.rwLokal && M.rwLokal[j];   // data masa ikut dari VPS didahulukan (Jalur 2 tidak berubah)
+  const r = (lk && (!r0 || lk > r0.mulai)) ? { mulai: lk, akhir: 0 } : r0;   // baru saja ikut di layar ini: masa baru berlaku langsung
   const adaSaldo = M.hak >= IKUT_MIN;
   if (M.ikut[j]) {
     if (r && now >= r.mulai + IKUT_MASA) { const buka = r.mulai + IKUT_MASA + IKUT_JEDA; return now < buka ? { s: 'tunggu', buka } : { s: adaSaldo ? 'belum' : 'saldo' }; }
@@ -686,7 +683,10 @@ function mIkut(j) {
   mKirim(async () => {
     if (M.ikut[j]) { toast('Langkah 1: perbarui status...', 30000); const x = await wi.keluarJalur(j); await x.wait(); }   // masa lama sudah selesai di tampilan, catatan di kontrak dibersihkan dulu
     toast(M.ikut[j] ? 'Langkah 2: ikut...' : 'Konfirmasi di wallet...', 30000);
-    return wi.ikutJalur(j);
+    const tx = await wi.ikutJalur(j);
+    const asli = tx.wait.bind(tx);
+    tx.wait = async () => { const rc = await asli(); M.rwLokal = M.rwLokal || {}; M.rwLokal[j] = Math.floor(Date.now() / 1000); return rc; };   // dicatat hanya bila transaksi berhasil
+    return tx;
   }, 'Anda sudah ikut Jalur ' + j);
 }
 function mKeluar(j) { if (confirm('Keluar dari jalur ini? Jalur tidak lagi berlaku untuk Anda sampai Anda ikut lagi.')) mKirim(() => wi.keluarJalur(j), 'Anda keluar dari Jalur ' + j); }
