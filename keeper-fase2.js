@@ -27,6 +27,10 @@ const PAIR = '0x4dC1211BD4b2C72adE9328Fc3E2459C7be0784b1';
 const NEW = '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41';
 const IKUT = '0x9Cb26260B418D61bE68aa21a61721EB8c61093bD';
 const STATE_FILE = process.env.STATE_FILE2 || './keeper2-state.json';
+const MAX_SPAN = Number(process.env.MAX_SPAN || 60000);          // maks blok dibaca per paket; kemajuan disimpan tiap paket
+const BUDGET_MS = Number(process.env.SCAN_BUDGET_MS || 240000);   // maks waktu satu langkah menyusul per siklus
+const STEP_MS = Number(process.env.STEP_MS || 480000);            // batas waktu satu langkah siklus (supaya tidak macet selamanya)
+const RPC_MS = Number(process.env.RPC_MS || 30000);               // batas waktu satu panggilan getLogs
 const CHUNK = 10;                 // batas getLogs paket gratis Alchemy
 const LOOP_MS = Number(process.env.LOOP_MS || 600 * 1000);   // siklus tiap 10 menit (hemat CU Alchemy)
 const JAM_HITUNG = 10 * 60;       // jalan setelah 00:10 WIB (keeper fase 1 jalan 00:02, supaya nonce tidak tabrakan)
@@ -85,7 +89,7 @@ async function logsChunked(contract, filter, from, to) {
   if (to - from > 5000) log('menyusul', to - from + 1, 'blok untuk', (filter && filter.address) || 'event');
   while (f <= to) {
     const t = Math.min(f + size - 1, to);
-    try { out.push(...await contract.queryFilter(filter, f, t)); f = t + 1; }
+    try { out.push(...await Promise.race([contract.queryFilter(filter, f, t), new Promise((_, rej) => setTimeout(() => rej(new Error('getLogs lambat')), RPC_MS))])); f = t + 1; }
     catch (e) { if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
   }
   return out;
@@ -97,9 +101,11 @@ const cacheBlok = {};
 async function waktuBlok(n) { if (!cacheBlok[n]) { cacheBlok[n] = (await provider.getBlock(n)).timestamp; const k = Object.keys(cacheBlok); if (k.length > 200) delete cacheBlok[k[0]]; } return cacheBlok[n]; }
 async function scanSwap(head) {
   if (!S.lastPair) S.lastPair = head - 5;
-  if (S.lastPair >= head) return;
   const t0 = (await pair.token0()).toLowerCase() === NEW.toLowerCase();   // true: INDC token0, USDT token1
-  const evs = await logsChunked(pair, pair.filters.Swap(), S.lastPair + 1, head);
+  const mulai0 = Date.now();
+  while (S.lastPair < head) {
+  const akhir = Math.min(head, S.lastPair + MAX_SPAN);
+  const evs = await logsChunked(pair, pair.filters.Swap(), S.lastPair + 1, akhir);
   for (const ev of evs) {
     const a = ev.args;
     const usdtIn = t0 ? a.amount1In : a.amount0In;
@@ -107,7 +113,10 @@ async function scanSwap(head) {
     const d = String(wibDay(await waktuBlok(ev.blockNumber)));
     S.net[d] = b(S.net[d] || 0).add(usdtIn).sub(usdtOut).toString();
   }
-  S.lastPair = head;
+  S.lastPair = akhir; save();
+  if (Date.now() - mulai0 > BUDGET_MS) break;
+  }
+  if (S.lastPair < head) throw new Error('data swap belum menyusul sampai blok terbaru');
   // rapikan hari lama
   const hariIni = wibDay(Math.floor(Date.now() / 1000));
   Object.keys(S.net).forEach((d) => { if (Number(d) < hariIni - 10) delete S.net[d]; });

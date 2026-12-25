@@ -22,6 +22,10 @@ const PAIR = '0x4dC1211BD4b2C72adE9328Fc3E2459C7be0784b1';
 const NEW = '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41';
 const IKUT = '0x9Cb26260B418D61bE68aa21a61721EB8c61093bD';   // catatan IKUT per jalur
 const STATE_FILE = process.env.STATE_FILE || './keeper-state.json';
+const MAX_SPAN = Number(process.env.MAX_SPAN || 60000);          // maks blok dibaca per paket; kemajuan disimpan tiap paket
+const BUDGET_MS = Number(process.env.SCAN_BUDGET_MS || 240000);   // maks waktu satu langkah menyusul per siklus
+const STEP_MS = Number(process.env.STEP_MS || 480000);            // batas waktu satu langkah siklus (supaya tidak macet selamanya)
+const RPC_MS = Number(process.env.RPC_MS || 30000);               // batas waktu satu panggilan getLogs
 const CHUNK = 10;            // blok per getLogs (batas paket gratis Alchemy)
 const LOOP_MS = Number(process.env.LOOP_MS || 600 * 1000);   // siklus tiap 10 menit (hemat CU Alchemy)
 
@@ -97,7 +101,7 @@ async function logsChunked(contract, filter, from, to) {
   if (to - from > 5000) log('menyusul', to - from + 1, 'blok untuk', (filter && filter.address) || 'event');
   while (f <= to) {
     const t = Math.min(f + size - 1, to);
-    try { out.push(...await contract.queryFilter(filter, f, t)); f = t + 1; }
+    try { out.push(...await Promise.race([contract.queryFilter(filter, f, t), new Promise((_, rej) => setTimeout(() => rej(new Error('getLogs lambat')), RPC_MS))])); f = t + 1; }
     catch (e) { if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
   }
   return out;
@@ -311,8 +315,10 @@ async function ulangKredit() {
 // ---------- jalur 1 & 3: baca event stake ----------
 async function scanStakes(head) {
   if (!S.lastStake) S.lastStake = head - 5;
-  if (S.lastStake >= head) return;
-  const evs = await logsChunked(staking, staking.filters.Staked(), S.lastStake + 1, head);
+  const mulai0 = Date.now();
+  while (S.lastStake < head) {
+  const akhir = Math.min(head, S.lastStake + MAX_SPAN);
+  const evs = await logsChunked(staking, staking.filters.Staked(), S.lastStake + 1, akhir);
   const price = await jalur.hargaRef();
   for (const ev of evs) {
     const { user, id, usdt } = ev.args;
@@ -330,7 +336,9 @@ async function scanStakes(head) {
     try { ok = await kreditStake(id.toString(), user, usdt, price); } catch (e) { log('gagal kredit stake', id.toString(), e.reason || e.message); }
     if (!ok) S.ulang[id.toString()] = 0;
   }
-  S.lastStake = head;
+  S.lastStake = akhir; save();
+  if (Date.now() - mulai0 > BUDGET_MS) break;
+  }
 }
 
 // tenor harian jalur 3 (bps per hari dari modal, selama masa kunci)
@@ -360,9 +368,11 @@ async function tenorHarian(today) {
 // ---------- jalur 6: beli di PancakeSwap, tahan 3 hari ----------
 async function scanPair(head) {
   if (!S.lastPair) S.lastPair = head - 5;
-  if (S.lastPair >= head) return;
   const t0 = (await pair.token0()).toLowerCase() === NEW.toLowerCase();
-  const evs = await logsChunked(pair, pair.filters.Swap(), S.lastPair + 1, head);
+  const mulai0 = Date.now();
+  while (S.lastPair < head) {
+  const akhir = Math.min(head, S.lastPair + MAX_SPAN);
+  const evs = await logsChunked(pair, pair.filters.Swap(), S.lastPair + 1, akhir);
   for (const ev of evs) {
     const a = ev.args;
     const out = t0 ? a.amount0Out : a.amount1Out;             // INDC keluar dari pool = pembelian
@@ -373,7 +383,9 @@ async function scanPair(head) {
     const blk = await ev.getBlock();
     S.pending6.push({ user: to, amount: out.toString(), ts: blk.timestamp, ref: ev.transactionHash + ':' + ev.logIndex });
   }
-  S.lastPair = head;
+  S.lastPair = akhir; save();
+  if (Date.now() - mulai0 > BUDGET_MS) break;
+  }
 }
 async function cairkan6() {
   if (!(await jalur.aktif(6))) return;
@@ -397,14 +409,18 @@ async function cairkan6() {
 // ---------- jalur tukar 5 / 10 / 11 (harian 00:00 WIB) ----------
 async function scanAntre(head) {
   if (!S.lastAntre) S.lastAntre = head - 5;
-  if (S.lastAntre >= head) return;
-  const evs = await logsChunked(jalur, jalur.filters.Antre(), S.lastAntre + 1, head);
+  const mulai0 = Date.now();
+  while (S.lastAntre < head) {
+  const akhir = Math.min(head, S.lastAntre + MAX_SPAN);
+  const evs = await logsChunked(jalur, jalur.filters.Antre(), S.lastAntre + 1, akhir);
   for (const ev of evs) {
     const j = ev.args.jalur; const u = ev.args.user;
     S.antre[j] = S.antre[j] || {};
     if (!S.antre[j][u]) S.antre[j][u] = ev.blockNumber * 1000 + ev.logIndex;   // urutan antre pertama
   }
-  S.lastAntre = head;
+  S.lastAntre = akhir; save();
+  if (Date.now() - mulai0 > BUDGET_MS) break;
+  }
 }
 
 // ---------- batas Jalur 11 setara rupiah ----------
@@ -507,7 +523,7 @@ async function harian(today) {
 
 // satu langkah siklus: bila gagal/lama, dicatat dan siklus tetap lanjut (proses harian tidak boleh ikut macet)
 async function langkah(nama, fn) {
-  try { await fn(); save(); } catch (e) { log('langkah gagal', nama + ':', detail(e)); }
+  try { await Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('batas waktu langkah terlampaui')), STEP_MS))]); save(); } catch (e) { log('langkah gagal', nama + ':', detail(e)); }
 }
 
 // ---------- gas: bila BNB keeper habis, berhenti mencoba (tidak menghitung gagal); lanjut otomatis setelah diisi ----------
