@@ -10,6 +10,7 @@
 // ═══════════════════════════════════════════════════════════════
 const fs = require('fs');
 const { ethers } = require('ethers');
+try { require('fs').readFileSync((process.env.KEEPER_DIR || process.cwd()) + '/.env', 'utf8').split('\n').forEach((l) => { const m = l.match(/^\s*([A-Za-z_0-9]+)\s*=\s*(.*?)\s*$/); if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, ''); }); } catch (e) {}   // .env dibaca sendiri; mengisi variabel yang kosong/belum ada (pm2 bisa menyimpan RPC_URL kosong)
 
 // RPC gratis dipakai LEBIH DULU; Alchemy (RPC_URL) hanya cadangan terakhir, supaya tagihan/kuota Alchemy tidak bisa melumpuhkan keeper.
 // Bila ingin Alchemy didahulukan lagi, isi RPC_DULU=alchemy di .env.
