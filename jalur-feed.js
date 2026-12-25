@@ -102,6 +102,18 @@ async function putarPublik() {
 putarPublik();
 
 // ---- DATA PER WALLET ----
+// Waktu mulai/akhir masa ikut dibaca dari catatan keeper (ikut-state.json), supaya HP member tidak perlu membaca riwayat blockchain.
+const IKUT_STATE = process.env.IKUT_STATE_FILE || '/root/keeper/ikut-state.json';
+let ikutCache = { m: 0, rec: {} };
+function rwAkun(a) {
+  try {
+    const st = fs.statSync(IKUT_STATE);
+    if (st.mtimeMs !== ikutCache.m) ikutCache = { m: st.mtimeMs, rec: JSON.parse(fs.readFileSync(IKUT_STATE, 'utf8')).rec || {} };
+  } catch (e) { return undefined; }
+  const out = {}; const k = a.toLowerCase();
+  IKUT_JALUR.forEach((j) => { const r = ikutCache.rec[j + ':' + k]; if (r && r.mulai) out[j] = { mulai: r.mulai, akhir: r.akhir || 0 }; });
+  return out;
+}
 const akunCache = new Map();
 async function bacaAkun(a, segar) {
   const key = a.toLowerCase();
@@ -118,7 +130,7 @@ async function bacaAkun(a, segar) {
     const r = await multi(c);
     // angka inti wajib ada; kalau tidak, anggap gagal supaya halaman memakai bacaan langsung
     if ([0, 1, 2, 3].some((n) => r[n] === undefined)) throw new Error('bacaan akun belum lengkap');
-    const d = { ok: true, t: Math.floor(Date.now() / 1000), hak: S(r[0][0]), klaim: S(r[1][0]), old: S(r[2][0]), lp: S(r[3][0]), antri: {}, ikut: {}, urut: {} };
+    const d = { ok: true, t: Math.floor(Date.now() / 1000), hak: S(r[0][0]), klaim: S(r[1][0]), old: S(r[2][0]), lp: S(r[3][0]), antri: {}, ikut: {}, urut: {}, rw: rwAkun(a) };
     let n = 4;
     TUKAR.forEach((j) => { if (r[n] !== undefined) d.antri[j] = S(r[n][0]); n++; });
     IKUT_JALUR.forEach((j) => { if (r[n] !== undefined) d.ikut[j] = !!r[n][0]; if (r[n + 1] !== undefined) d.urut[j] = Number(r[n + 1][0]); n += 2; });
