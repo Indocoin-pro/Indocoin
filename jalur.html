@@ -403,7 +403,7 @@ ABI.push(
 const OLD_ADDR = '0xD772c96e1beFd2ea9C9a83182c71f4d32f306571';
 const PAIR_ADDR = '0x4dC1211BD4b2C72adE9328Fc3E2459C7be0784b1';
 const DEF = {'1persen':1000n,'1maksUpline':10n,'1patokan':20000000000000000n,'2persen':1000n,'2slot':100n,'3persen':300n,'3tenor3':3n,'3tenor6':5n,'3tenor12':8n,'4persen':2500n,'5persenPool':100n,'5jangkar':33333333333333333n,'6persen':500n,'6hari':3n,'8persen':500n,'8hari':30n,'9persen':1000n,'10jangkar':33333333333333333n};
-const M = { rw: {}, ikut: {}, urut: {}, tot: {}, aktif: {}, p: {}, t: {}, lpBps: 1000n, lpKunci: 2592000n, rasioHak: 1000000000n, hak: 0n, klaim: 0n, old: 0n, antri: {}, lp: 0n, pos: [], hr: 0n };
+const M = { rw: {}, ikut: {}, urut: {}, tot: {}, aktif: {}, p: {}, t: {}, lpBps: 1000n, lpKunci: 2592000n, rasioHak: 1000000000n, hak: 0n, klaim: 0n, old: 0n, antri: {}, last: {}, lp: 0n, pos: [], hr: 0n };
 const pv = (j, k) => (M.p[j + k] != null ? M.p[j + k] : DEF[j + k]);
 const pct = (bps, fr) => fmt(BigInt(bps), 2, fr == null ? 2 : fr) + '%';
 const usd = (v) => '$' + fmt(BigInt(v), 18, 4);
@@ -480,8 +480,15 @@ function mRender() {
     const tahu = M.aktif[j] !== undefined || SEGERA.includes(j);   // status belum terbaca = jangan tampilkan NONAKTIF
     let aksi = '';
     if (TUKAR.includes(j)) {
-      const a = M.antri[j] || 0n;
-      aksi = `<div class="ac"><div class="info">${(j === 10 || j === 11) ? 'Kuota ditingkatkan bertahap seiring likuiditas yang makin kuat.' : `Antrean Anda: <b>${fmt(a, 9, 2)}</b> INDC. Diproses otomatis setiap hari setelah 00:00 WIB.`}</div>
+      const a0 = M.antri[j] || 0n, a = a0 < 10000000n ? 0n : a0;   // sisa debu (di bawah 0,01) dianggap kosong
+      const tgl = (t) => new Date(t * 1000).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+      const lastT = M.last[j] || 0, jedaT = Number(mTukar(j).jeda) * 86400, bukaT = lastT + jedaT;
+      let infoT;
+      if (a > 0n) infoT = `Antrean Anda: <b>${fmt(a, 9, 2)}</b> INDC. Menunggu giliran, diproses otomatis setiap hari setelah 00:00 WIB.`;
+      else if (lastT) infoT = `<b style="color:#1b8a3a;">Antrean Anda sudah tereksekusi (${tgl(lastT)}).</b> ` + (jedaT && Date.now() / 1000 < bukaT ? `Bisa antre lagi mulai ${tgl(bukaT)}.` : 'Silakan antre lagi.');
+      else infoT = 'Belum ada antrean. Diproses otomatis setiap hari setelah 00:00 WIB.';
+      if (j === 10 || j === 11) infoT += '<br><span style="opacity:.8">Kuota ditingkatkan bertahap seiring likuiditas yang makin kuat.</span>';
+      aksi = `<div class="ac"><div class="info">${infoT}</div>
         <div class="mini"><input id="aq${j}" type="number" inputmode="decimal" placeholder="${'Hari ini maksimal ' + fmt(batasSetor(j), 9, 2) + ' INDC'}" oninput="cekBatas(this, ${j})"><button onclick="mAntre(${j})">ANTRE</button></div>
         ${`<div id="warn${j}" style="display:none;margin-top:6px;padding:8px 10px;border-radius:10px;background:#fdecea;border:1.5px solid #e53935;color:#b71c1c;font-size:12px;font-weight:700;line-height:1.4;"></div>`}
         ${a > 0n ? `<div class="mini"><button class="g" style="flex:1;padding:9px" onclick="mBatal(${j})">BATALKAN ANTREAN</button></div>` : ''}</div>`;
@@ -647,12 +654,13 @@ async function mMuatAkun() {
   // Bagian lain dibaca bersamaan (tidak berurutan).
   const ikutP = vpsP.then(() => null, () => Promise.all(IKUT_JALUR.map(async (j) => { try { const [a, b2] = await Promise.all([ri.ikut(j, me), ri.urutan(j, me)]); M.ikut[j] = a; M.urut[j] = Number(b2); } catch (e) {} })));
   const riwP = mRiwayatIkut().catch(() => {});
+  const lastP = Promise.all(TUKAR.map((j) => rc.terakhirTukar(j, me).then((v) => { M.last[j] = Number(v); }).catch(() => {})));
   await cepat.catch(() => {});
   const vpsOk = await vpsP.then(() => true, () => false);
   let nPos;
-  if (vpsOk) { const r2 = await Promise.all([rc.jumlahPosLP(), ikutP, riwP]); nPos = r2[0]; }   // angka sudah dari VPS; tinggal posisi LP & riwayat
+  if (vpsOk) { const r2 = await Promise.all([rc.jumlahPosLP(), ikutP, riwP, lastP]); nPos = r2[0]; }   // angka sudah dari VPS; tinggal posisi LP & riwayat
   else {
-    const r = await Promise.all([rc.hak(me), rc.klaimable(me), old.balanceOf(me), lpc.balanceOf(me), rc.jumlahPosLP(), ...TUKAR.map((j) => rc.antri(j, me)), ikutP, riwP]);
+    const r = await Promise.all([rc.hak(me), rc.klaimable(me), old.balanceOf(me), lpc.balanceOf(me), rc.jumlahPosLP(), ...TUKAR.map((j) => rc.antri(j, me)), ikutP, riwP, lastP]);
     M.hak = BigInt(r[0].toString()); M.klaim = BigInt(r[1].toString()); M.old = BigInt(r[2].toString()); M.lp = BigInt(r[3].toString()); M.akunOk = true;
     TUKAR.forEach((j, i) => { M.antri[j] = BigInt(r[5 + i].toString()); });
     nPos = r[4];
