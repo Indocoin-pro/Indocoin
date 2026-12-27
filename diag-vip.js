@@ -17,6 +17,7 @@ const rm = new ethers.Contract(RM, [
   'function getDirectDownlines(address) view returns (address[])',
   'function getUserInfo(address) view returns (bool registered,address upline)'
 ], p);
+const wel = new ethers.Contract('0xE96A96fbf0DbF778Ce142aEae47254E94c440903', ['function getPositionCount(address) view returns (uint256)','function getPosition(address,uint256) view returns (uint256 indcStaked,uint256 usdtEquivalent,uint256 startTime,uint256 lastCheckpoint,uint256 reward,bool active,bool checkpointPending,uint256 nextCheckpointTime)'], p);
 const agg = new ethers.Contract(AGG, ['function getUserVolume(address) view returns (uint256)'], p);
 const indc = new ethers.Contract(INDC, ['function balanceOf(address) view returns (uint256)'], p);
 const usd = (x) => '$' + Number(ethers.utils.formatUnits(x, 18)).toFixed(2);
@@ -40,8 +41,9 @@ const tgl = (t) => (t > 0 ? new Date(t * 1000).toISOString().slice(0, 16).replac
     const dl = await rm.getDirectDownlines(W); console.log('DOWNLINE langsung =', dl.length, '(syarat: 2 yang volumenya >= $20)');
     for (const d of dl.slice(0, 15)) {
       let v = '?'; try { v = usd(await agg.getUserVolume(d)); } catch (e) {}
+      let stk = '?'; try { const n = (await wel.getPositionCount(d)).toNumber(); let t = ethers.BigNumber.from(0); for (let i = 0; i < n; i++) t = t.add((await wel.getPosition(d, i)).usdtEquivalent); stk = usd(t); } catch (e) {}
       let st = '-'; try { const q = await vip.getMember(d); st = ST[q.status]; } catch (e) {}
-      console.log('  DL', d, 'volume', v, '| VIP:', st);
+      console.log('  DL', d, 'volumeTercatat', v, '| stakeWelcome', stk, '| VIP:', st);
     }
   } catch (e) { console.log('getDirectDownlines ERR', sebab(e)); }
 })().catch((e) => console.log('GAGAL', sebab(e)));
