@@ -43,18 +43,20 @@ async function coba(nama, fn) { try { const v = await fn(); console.log(nama, '=
   if (min && min.gt(0) && rasio.lt(min)) rasio = min;
   console.log('rasio dipakai =', rasio.toString());
   let st = {}; try { st = JSON.parse(fs.readFileSync('./keeper-state.json', 'utf8')); } catch (e) {}
-  const users = Object.keys((st.antre || {})[J] || {}).slice(0, 12);
-  console.log('akun antre di state =', Object.keys((st.antre || {})[J] || {}).length);
+  const all = Object.keys((st.antre || {})[J] || {});
+  const jedaDt = (await c.jedaHari(J)).toNumber() * 86400;
   const now = Math.floor(Date.now() / 1000);
-  let n = 0;
-  for (const u of users) {
-    const a = await c.antri(J, u); const last = (await c.terakhirTukar(J, u)).toNumber();
+  console.log('akun antre di state =', all.length, '| jeda', jedaDt / 86400, 'hari');
+  let lolos = 0, jedaSkip = 0, kosong = 0; const tolak = {}; let contoh = 0;
+  for (const u of all) {
+    const a = await c.antri(J, u); if (a.isZero()) { kosong++; continue; }
+    const last = (await c.terakhirTukar(J, u)).toNumber();
+    if (jedaDt && last && now < last + jedaDt) { jedaSkip++; continue; }
     let pakai = a;
     if (cap && cap.gt(0)) { const mx = cap.mul(rasio).div(E18); if (pakai.gt(mx)) pakai = mx; }
-    const baru = rasio.isZero() ? ethers.BigNumber.from(0) : pakai.mul(E18).div(rasio);
-    console.log(u.slice(0, 8), 'antri', a.toString(), 'terakhir', last ? Math.round((now - last) / 3600) + ' jam lalu' : '-', 'dapat INDC', f(baru));
-    if (a.isZero() || n >= 3) continue; n++;
-    try { await c.callStatic.proses(J, [u], [pakai], rasio, { from: KEEPER }); console.log('   -> simulasi OK'); }
-    catch (e) { console.log('   -> DITOLAK:', sebab(e)); }
+    try { await c.callStatic.proses(J, [u], [pakai], rasio, { from: KEEPER }); lolos++; }
+    catch (e) { const r = sebab(e); tolak[r] = (tolak[r] || 0) + 1; if (contoh < 8) { contoh++; console.log('DITOLAK', u, 'antri', a.toString(), 'pakai', pakai.toString(), '|', r); } }
   }
+  console.log('RINGKAS: antri kosong', kosong, '| kena jeda (dilewati keeper)', jedaSkip, '| simulasi OK', lolos);
+  console.log('RINGKAS ditolak:', JSON.stringify(tolak));
 })().catch((e) => console.log('GAGAL', sebab(e)));
