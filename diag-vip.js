@@ -46,4 +46,14 @@ const tgl = (t) => (t > 0 ? new Date(t * 1000).toISOString().slice(0, 16).replac
       console.log('  DL', d, 'volumeTercatat', v, '| stakeWelcome', stk, '| VIP:', st);
     }
   } catch (e) { console.log('getDirectDownlines ERR', sebab(e)); }
+
+  // data yang sama dengan halaman Sync Downline (kontrak sinkron): stake sebenarnya vs yang sudah dilaporkan
+  try {
+    const gw = new ethers.Contract('0xeC60Dfa11BB42758049E887bB787000648417b4D', ['function getMyDownlineTree(address root) view returns (tuple(address user,uint8 level,uint256 stakedUsdt,uint256 reportedUsdt,uint256 pendingUsdt,bool isSynced)[])'], p);
+    const tr = await gw.callStatic.getMyDownlineTree(W, { gasLimit: 100000000 });
+    const belum = tr.filter((x) => !x.isSynced);
+    console.log('SYNC-TREE: total downline', tr.length, '| belum tersinkron', belum.length);
+    for (const x of tr.filter((y) => y.level === 1)) console.log('  L1', x.user, 'stake', usd(x.stakedUsdt), '| dilaporkan', usd(x.reportedUsdt), '| tertunda', usd(x.pendingUsdt), x.isSynced ? '| SUDAH' : '| BELUM');
+    for (const x of belum.filter((y) => y.level > 1).slice(0, 10)) console.log('  L' + x.level, x.user, 'stake', usd(x.stakedUsdt), '| tertunda', usd(x.pendingUsdt), '| BELUM');
+  } catch (e) { console.log('SYNC-TREE ERR', sebab(e)); }
 })().catch((e) => console.log('GAGAL', sebab(e)));
