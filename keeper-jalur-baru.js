@@ -10,12 +10,8 @@
 // ═══════════════════════════════════════════════════════════════
 const fs = require('fs');
 const { ethers } = require('ethers');
-try { require('fs').readFileSync((process.env.KEEPER_DIR || process.cwd()) + '/.env', 'utf8').split('\n').forEach((l) => { const m = l.match(/^\s*([A-Za-z_0-9]+)\s*=\s*(.*?)\s*$/); if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, ''); }); } catch (e) {}   // .env dibaca sendiri; mengisi variabel yang kosong/belum ada (pm2 bisa menyimpan RPC_URL kosong)
 
-// RPC gratis dipakai LEBIH DULU; Alchemy (RPC_URL) hanya cadangan terakhir, supaya tagihan/kuota Alchemy tidak bisa melumpuhkan keeper.
-// Bila ingin Alchemy didahulukan lagi, isi RPC_DULU=alchemy di .env.
-const RPC_GRATIS = ['https://bsc-dataseed1.binance.org', 'https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.bnbchain.org', 'https://bsc-dataseed1.defibit.io', 'https://bsc-dataseed2.binance.org', 'https://binance.llamarpc.com'];
-const RPCS = (process.env.RPC_DULU === 'alchemy' ? [process.env.RPC_URL, ...RPC_GRATIS] : [...RPC_GRATIS, process.env.RPC_URL]).filter(Boolean);
+const RPCS = [process.env.RPC_URL, 'https://bsc-dataseed1.binance.org', 'https://bsc-dataseed.bnbchain.org', 'https://bsc-dataseed1.defibit.io', 'https://bsc-rpc.publicnode.com'].filter(Boolean);
 const JALUR = '0x293ae0d56583D2acd7dca4a62c0DF84923c259d6';
 const STAKING = '0x8f415dE5Be0E197009Fc579a6411A69773ec3943';
 const REFERRAL = '0xde257f4C4fe50A650E7D7771ebe43a842CBE35D9';
@@ -23,10 +19,6 @@ const PAIR = '0x4dC1211BD4b2C72adE9328Fc3E2459C7be0784b1';
 const NEW = '0xd87DA6BaF2C127f93b7215Ae527D5785292DdD41';
 const IKUT = '0x9Cb26260B418D61bE68aa21a61721EB8c61093bD';   // catatan IKUT per jalur
 const STATE_FILE = process.env.STATE_FILE || './keeper-state.json';
-const MAX_SPAN = Number(process.env.MAX_SPAN || 60000);          // maks blok dibaca per paket; kemajuan disimpan tiap paket
-const BUDGET_MS = Number(process.env.SCAN_BUDGET_MS || 240000);   // maks waktu satu langkah menyusul per siklus
-const STEP_MS = Number(process.env.STEP_MS || 480000);            // batas waktu satu langkah siklus (supaya tidak macet selamanya)
-const RPC_MS = Number(process.env.RPC_MS || 30000);               // batas waktu satu panggilan getLogs
 const CHUNK = 10;            // blok per getLogs (batas paket gratis Alchemy)
 const LOOP_MS = Number(process.env.LOOP_MS || 600 * 1000);   // siklus tiap 10 menit (hemat CU Alchemy)
 
@@ -75,14 +67,12 @@ if (!process.env.KEEPER_PK) { console.error('KEEPER_PK belum diisi'); process.ex
 const provider = new ethers.providers.FallbackProvider(
   RPCS.map((u, i) => ({ provider: new ethers.providers.StaticJsonRpcProvider(u, 56), priority: i + 1, weight: 1, stallTimeout: 1500 })), 1);
 const wallet = new ethers.Wallet(process.env.KEEPER_PK, provider);
-// getLogs hanya bisa lewat Alchemy (RPC gratis menolak getLogs); semua bacaan lain tetap lewat RPC gratis supaya hemat CU
-const providerLog = process.env.RPC_URL ? new ethers.providers.StaticJsonRpcProvider(process.env.RPC_URL, 56) : provider;
 const jalur = new ethers.Contract(JALUR, ABI_JALUR, wallet);
 // pembacaan langsung (tanpa FallbackProvider) untuk cek ref; lempar error bila 3x gagal
-const jalurBacaDaftar = RPCS.slice(0, 5).map((u) => new ethers.Contract(JALUR, ABI_JALUR, new ethers.providers.StaticJsonRpcProvider(u, 56)));
+const jalurBaca = new ethers.Contract(JALUR, ABI_JALUR, new ethers.providers.StaticJsonRpcProvider(process.env.RPC_URL || RPCS[0], 56));
 async function refPakai(ref) {
   let err;
-  for (let k = 0; k < 5; k++) { try { return await jalurBacaDaftar[k % jalurBacaDaftar.length].refDipakai(ref); } catch (e) { err = e; await new Promise((r) => setTimeout(r, 300)); } }
+  for (let k = 0; k < 3; k++) { try { return await jalurBaca.refDipakai(ref); } catch (e) { err = e; await new Promise((r) => setTimeout(r, 500)); } }
   throw err;
 }
 const staking = new ethers.Contract(STAKING, ABI_STAKING, provider);
@@ -91,7 +81,7 @@ const pair = new ethers.Contract(PAIR, ABI_PAIR, provider);
 const indc = new ethers.Contract(NEW, ABI_ERC20, provider);
 const ikutC = new ethers.Contract(IKUT, ABI_IKUT, provider);
 // aturan IKUT: masa 7 hari, jeda 24 jam, saldo vesting minimal 500 INDC (lihat keeper-aturan.js)
-const aturan = require('./keeper-aturan.js')({ provider, logProvider: providerLog, jalur, stateFile: process.env.STATE_IKUT || './ikut-state.json', log });
+const aturan = require('./keeper-aturan.js')({ provider, jalur, stateFile: process.env.STATE_IKUT || './ikut-state.json', log });
 
 // ---------- state ----------
 let S = { kreditAntre: [], kreditFlush: 0, lastStake: 0, lastPair: 0, lastAntre: 0, stakes: {}, pending6: [], antre: {}, samples: [], lastDaily: 0, lastTenor: 0, ulang: {}, tenorSisa: [], tenorHari: 0, tenorCoba: 0, bnbCek: 0 };
@@ -104,7 +94,7 @@ async function logsChunked(contract, filter, from, to) {
   if (to - from > 5000) log('menyusul', to - from + 1, 'blok untuk', (filter && filter.address) || 'event');
   while (f <= to) {
     const t = Math.min(f + size - 1, to);
-    try { out.push(...await Promise.race([contract.connect(providerLog).queryFilter(filter, f, t), new Promise((_, rej) => setTimeout(() => rej(new Error('getLogs lambat')), RPC_MS))])); f = t + 1; }
+    try { out.push(...await contract.queryFilter(filter, f, t)); f = t + 1; }
     catch (e) { if (size > CHUNK) { size = Math.max(CHUNK, Math.floor(size / 2)); continue; } throw e; }
   }
   return out;
@@ -119,6 +109,11 @@ function detail(e) {
   } catch (_) { return e.reason || e.message; }
 }
 async function send(tx) { const r = await tx; await r.wait(); return r; }
+// uji panggilan tanpa mengirim transaksi; kalau kontrak menolak, tulis alasan aslinya ke log (tidak mengubah alur)
+async function cekDulu(nama, panggilan) {
+  try { await panggilan; }
+  catch (e) { log('DITOLAK kontrak', nama + ':', detail(e)); throw e; }
+}
 
 // ---------- harga ----------
 async function spot() {
@@ -140,6 +135,7 @@ function twap() {
 }
 async function pushHarga() {
   const p = twap(); if (!p) return;
+  await cekDulu('setHarga', jalur.callStatic.setHarga(p));
   await send(jalur.setHarga(p));
   log('setHarga', ethers.utils.formatUnits(p, 18));
 }
@@ -318,10 +314,8 @@ async function ulangKredit() {
 // ---------- jalur 1 & 3: baca event stake ----------
 async function scanStakes(head) {
   if (!S.lastStake) S.lastStake = head - 5;
-  const mulai0 = Date.now();
-  while (S.lastStake < head) {
-  const akhir = Math.min(head, S.lastStake + MAX_SPAN);
-  const evs = await logsChunked(staking, staking.filters.Staked(), S.lastStake + 1, akhir);
+  if (S.lastStake >= head) return;
+  const evs = await logsChunked(staking, staking.filters.Staked(), S.lastStake + 1, head);
   const price = await jalur.hargaRef();
   for (const ev of evs) {
     const { user, id, usdt } = ev.args;
@@ -339,9 +333,7 @@ async function scanStakes(head) {
     try { ok = await kreditStake(id.toString(), user, usdt, price); } catch (e) { log('gagal kredit stake', id.toString(), e.reason || e.message); }
     if (!ok) S.ulang[id.toString()] = 0;
   }
-  S.lastStake = akhir; save();
-  if (Date.now() - mulai0 > BUDGET_MS) break;
-  }
+  S.lastStake = head;
 }
 
 // tenor harian jalur 3 (bps per hari dari modal, selama masa kunci)
@@ -371,11 +363,9 @@ async function tenorHarian(today) {
 // ---------- jalur 6: beli di PancakeSwap, tahan 3 hari ----------
 async function scanPair(head) {
   if (!S.lastPair) S.lastPair = head - 5;
+  if (S.lastPair >= head) return;
   const t0 = (await pair.token0()).toLowerCase() === NEW.toLowerCase();
-  const mulai0 = Date.now();
-  while (S.lastPair < head) {
-  const akhir = Math.min(head, S.lastPair + MAX_SPAN);
-  const evs = await logsChunked(pair, pair.filters.Swap(), S.lastPair + 1, akhir);
+  const evs = await logsChunked(pair, pair.filters.Swap(), S.lastPair + 1, head);
   for (const ev of evs) {
     const a = ev.args;
     const out = t0 ? a.amount0Out : a.amount1Out;             // INDC keluar dari pool = pembelian
@@ -386,9 +376,7 @@ async function scanPair(head) {
     const blk = await ev.getBlock();
     S.pending6.push({ user: to, amount: out.toString(), ts: blk.timestamp, ref: ev.transactionHash + ':' + ev.logIndex });
   }
-  S.lastPair = akhir; save();
-  if (Date.now() - mulai0 > BUDGET_MS) break;
-  }
+  S.lastPair = head;
 }
 async function cairkan6() {
   if (!(await jalur.aktif(6))) return;
@@ -412,18 +400,14 @@ async function cairkan6() {
 // ---------- jalur tukar 5 / 10 / 11 (harian 00:00 WIB) ----------
 async function scanAntre(head) {
   if (!S.lastAntre) S.lastAntre = head - 5;
-  const mulai0 = Date.now();
-  while (S.lastAntre < head) {
-  const akhir = Math.min(head, S.lastAntre + MAX_SPAN);
-  const evs = await logsChunked(jalur, jalur.filters.Antre(), S.lastAntre + 1, akhir);
+  if (S.lastAntre >= head) return;
+  const evs = await logsChunked(jalur, jalur.filters.Antre(), S.lastAntre + 1, head);
   for (const ev of evs) {
     const j = ev.args.jalur; const u = ev.args.user;
     S.antre[j] = S.antre[j] || {};
     if (!S.antre[j][u]) S.antre[j][u] = ev.blockNumber * 1000 + ev.logIndex;   // urutan antre pertama
   }
-  S.lastAntre = akhir; save();
-  if (Date.now() - mulai0 > BUDGET_MS) break;
-  }
+  S.lastAntre = head;
 }
 
 // ---------- batas Jalur 11 setara rupiah ----------
@@ -482,7 +466,7 @@ async function prosesTukar(j, price, poolUsdt) {
 
   // kuota harian: jalur 5 = persenPool % dari USDT di pool (dalam INDC); jalur lain = tanpa kuota total
   let kuota = null;
-  if (j === 5) { const pp = await jalur.param(5, key('persenPool')); kuota = usdtToIndc(poolUsdt.mul(pp).div(BPS), price); await send(jalur.setMaxHarian(5, kuota)); }
+  if (j === 5) { const pp = await jalur.param(5, key('persenPool')); kuota = usdtToIndc(poolUsdt.mul(pp).div(BPS), price); await cekDulu('setMaxHarian 5', jalur.callStatic.setMaxHarian(5, kuota)); await send(jalur.setMaxHarian(5, kuota)); }
 
   // bagi rata dengan batas permintaan (water-filling)
   let sisaKuota = kuota; let sisaKand = kand.slice();
@@ -509,7 +493,7 @@ async function prosesTukar(j, price, poolUsdt) {
     users.push(k.u); pakai.push(k.dapat.mul(rasio).div(E18));
   }
   if (!users.length) return;
-  try { await send(jalur.proses(j, users, pakai, rasio)); log('proses jalur', j, users.length, 'akun, rasio', rasio.toString()); }
+  try { await cekDulu('proses jalur ' + j + ' (' + users.length + ' akun, rasio ' + rasio.toString() + ')', jalur.callStatic.proses(j, users, pakai, rasio)); await send(jalur.proses(j, users, pakai, rasio)); log('proses jalur', j, users.length, 'akun, rasio', rasio.toString()); }
   catch (e) { log('proses gagal', j, e.reason || e.message); }
 }
 
@@ -526,7 +510,7 @@ async function harian(today) {
 
 // satu langkah siklus: bila gagal/lama, dicatat dan siklus tetap lanjut (proses harian tidak boleh ikut macet)
 async function langkah(nama, fn) {
-  try { await Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('batas waktu langkah terlampaui')), STEP_MS))]); save(); } catch (e) { log('langkah gagal', nama + ':', detail(e)); }
+  try { await fn(); save(); } catch (e) { log('langkah gagal', nama + ':', detail(e)); }
 }
 
 // ---------- gas: bila BNB keeper habis, berhenti mencoba (tidak menghitung gagal); lanjut otomatis setelah diisi ----------
