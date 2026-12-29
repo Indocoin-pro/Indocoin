@@ -613,7 +613,7 @@ function renderAd(ad) {
   // Title & URL
   document.getElementById('adTitle').textContent = ad.title || '—';
   document.getElementById('adUrl').innerHTML =
-    `🔗 <a href="${ad.targetUrl}" target="_blank" style="color:var(--blue)">${ad.targetUrl || '—'}</a>`;
+    `🔗 <a href="${_escAd(_safeLink(ad.targetUrl))}" target="_blank" rel="noopener noreferrer" style="color:var(--blue)">${_escAd(ad.targetUrl || '—')}</a>`;
 
   // Status badge
   const badge = document.getElementById('adStatusBadge');
@@ -714,11 +714,11 @@ function renderHistory(ads) {
     return `
     <div class="history-item">
       <div class="history-top">
-        <div class="history-title">${ad.title || 'Tanpa judul'}</div>
-        <span class="status-badge status-${status}">${status.toUpperCase()}</span>
+        <div class="history-title">${_escAd(ad.title || 'Tanpa judul')}</div>
+        <span class="status-badge status-${_safeStatus(status)}">${_escAd(status.toUpperCase())}</span>
       </div>
       <div class="history-meta">
-        <span>${ad.slotType || 'REGULER'} • ${ad.durationDays || '—'} hari</span>
+        <span>${_escAd(ad.slotType || 'REGULER')} • ${_escAd(ad.durationDays || '—')} hari</span>
         <span>📅 ${date}</span>
       </div>
       <div style="font-size:0.72rem;color:var(--muted);margin-top:4px;">
@@ -728,6 +728,13 @@ function renderHistory(ads) {
     </div>`;
   }).join('');
 }
+
+// Penyaring teks dari database (anti-injeksi)
+function _escAd(v) {
+  return String(v == null ? '' : v).replace(/[&<>"'`]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c]));
+}
+function _safeLink(u) { u = String(u || '').trim(); return /^https?:\/\//i.test(u) ? u : ''; }
+function _safeStatus(v) { return String(v || 'pending').toLowerCase().replace(/[^a-z]/g, ''); }
 
 // ── RENDER STATS ──────────────────────────────
 function renderStats(ads) {

@@ -1423,7 +1423,7 @@ async function loadAdsData() {
   } catch(e) {
     console.error('loadAdsData error:', e);
     document.getElementById('adsList').innerHTML =
-      `<div style="text-align:center;padding:20px;color:var(--red);font-size:12px;">❌ Gagal memuat: ${e.message}</div>`;
+      `<div style="text-align:center;padding:20px;color:var(--red);font-size:12px;">❌ Gagal memuat: ${_escAd(e.message)}</div>`;
   }
 }
 
@@ -1449,9 +1449,9 @@ function renderAdsList() {
     if (_adsFilter === 'expired' && !isExpired)  return false;
 
     if (q) {
-      const matchName   = a.namaUsaha?.toLowerCase().includes(q);
+      const matchName   = String(a.namaUsaha||'').toLowerCase().includes(q);
       const matchWallet = a.walletAddress?.toLowerCase().includes(q);
-      const matchKota   = a.kota?.toLowerCase().includes(q);
+      const matchKota   = String(a.kota||'').toLowerCase().includes(q);
       return matchName || matchWallet || matchKota;
     }
     return true;
@@ -1466,13 +1466,20 @@ function renderAdsList() {
   el.innerHTML = list.map(a => buildAdsCard(a)).join('');
 }
 
+// Penyaring teks dari database (anti-injeksi): data iklan dianggap TIDAK AMAN
+function _escAd(v) {
+  return String(v == null ? '' : v).replace(/[&<>"'`]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c]));
+}
+function _safeAdId(v) { return String(v == null ? '' : v).replace(/[^A-Za-z0-9_-]/g, ''); }
+
 function buildAdsCard(a) {
+  a = Object.assign({}, a, { uid: _safeAdId(a.uid) });
   const now    = Date.now();
   const expiry = a.expiresAt?.toMillis?.() || new Date(a.expiresAt||0).getTime();
   const isExpired = expiry < now;
   const daysLeft  = Math.ceil((expiry - now) / 86_400_000);
   const expStr    = isExpired ? 'EXPIRED' : daysLeft + ' hari lagi';
-  const catClass  = 'ads-cat-' + (a.kategori||'UMKM').toLowerCase();
+  const catClass  = 'ads-cat-' + String(a.kategori||'UMKM').toLowerCase().replace(/[^a-z0-9_-]/g,'');
   const status    = a.suspended ? 'suspended' : isExpired ? 'expired' : 'active';
   const statusCls = 'ads-status-' + status;
   const statusTxt = a.suspended ? '⚠️ SUSPENDED' : isExpired ? '❌ EXPIRED' : '✅ AKTIF';
@@ -1497,15 +1504,15 @@ function buildAdsCard(a) {
   <div class="ads-card ${status}" id="adscard-${a.uid}">
     <div class="ads-card-top">
       <div>
-        <div class="ads-card-name">${a.namaUsaha || '—'}</div>
-        <div class="ads-card-cat ${catClass}">${a.kategori || 'UMKM'}</div>
+        <div class="ads-card-name">${_escAd(a.namaUsaha || '—')}</div>
+        <div class="ads-card-cat ${catClass}">${_escAd(a.kategori || 'UMKM')}</div>
       </div>
       <div class="ads-status-badge ${statusCls}">${statusTxt}</div>
     </div>
     <div class="ads-card-info">
       <div class="ads-info-item">
         <div class="ads-info-lbl">Kota</div>
-        <div class="ads-info-val">📍 ${a.kota || '—'}</div>
+        <div class="ads-info-val">📍 ${_escAd(a.kota || '—')}</div>
       </div>
       <div class="ads-info-item">
         <div class="ads-info-lbl">Fee Dibayar</div>
@@ -1521,7 +1528,7 @@ function buildAdsCard(a) {
       </div>
       <div class="ads-info-item" style="grid-column:1/-1;">
         <div class="ads-info-lbl">Wallet</div>
-        <div class="ads-info-val" style="font-family:'Share Tech Mono',monospace;font-size:11px;">${wallet}</div>
+        <div class="ads-info-val" style="font-family:'Share Tech Mono',monospace;font-size:11px;">${_escAd(wallet)}</div>
       </div>
     </div>
     <div class="ads-card-actions">
